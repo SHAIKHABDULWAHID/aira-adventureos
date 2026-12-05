@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, Compass, Headphones, IndianRupee, LockKeyhole, LogOut, MessageCircle, RefreshCw, Search, Users } from "lucide-react";
+import { ArrowLeft, Check, Compass, Headphones, IndianRupee, LockKeyhole, LogOut, MessageCircle, Phone, RefreshCw, Search, Users } from "lucide-react";
+import expeditionPhoto from "../assets/hero.png";
 import ReactMarkdown from "react-markdown";
 import { API } from "../api";
 
@@ -150,7 +151,7 @@ export default function OperatorDashboard() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#edf2eb]">
+    <div className="min-h-screen bg-[#f6f6f0]">
       <header className="border-b border-[#dce5dc] bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-4">
           <a href="/" className="brand"><span className="brand-icon"><Compass size={21} aria-hidden="true" /></span>AdventureOS</a>
@@ -163,21 +164,29 @@ export default function OperatorDashboard() {
         </div>
       </header>
       <main className="mx-auto max-w-6xl space-y-5 px-5 py-7">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">RapidQuest Adventures</h1>
-          <p className="mt-1 text-sm text-[#4f6460]">{staff ? "Operator dashboard" : "Enquiries from this browser’s demo session"}</p>
-        </div>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <section className="ops-banner">
+          <img src={expeditionPhoto} alt="" />
+          <div>
+            <p className="ops-org">RapidQuest Adventures</p>
+            <h1>Operator dashboard</h1>
+            <p>{staff ? "All customer enquiries" : "Enquiries from this browser’s demo session"}</p>
+          </div>
+        </section>
+        <div className="ops-metrics">
           {stats.map(([label, value, Icon]) => (
-            <div key={label} className="rounded-2xl border border-[#dce5dc] bg-white p-4">
-              <Icon size={20} className="mb-2 text-[#135246]" aria-hidden="true" />
-              <p className="text-sm text-[#4f6460]">{label}</p>
-              <p className="text-2xl font-bold">{value ?? 0}</p>
+            <div key={label}>
+              <span><Icon size={16} aria-hidden="true" />{label}</span>
+              <strong>{value ?? 0}</strong>
             </div>
           ))}
         </div>
-        <section aria-labelledby="operator-queue" className="space-y-4 rounded-2xl border border-[#dce5dc] bg-white p-4 sm:p-6">
-          <h2 id="operator-queue" className="text-xl font-bold">Customer enquiries</h2>
+        <section aria-labelledby="operator-queue" className="ops-queue space-y-4">
+          <h2 id="operator-queue" className="text-2xl font-bold tracking-tight">Enquiry inbox</h2>
+          <div className="flex flex-wrap gap-2" aria-label="Quick filters">
+            {[["human_review", "Needs review"], ["resolved", "Resolved"], ["all", "All activity"]].map(([value,label]) =>
+              <button type="button" key={value} className="ops-tab" aria-pressed={filter === value}
+                onClick={() => setFilter(value)}>{label}</button>)}
+          </div>
           <div className="flex flex-wrap gap-2">
             <label className={"flex min-w-48 flex-1 items-center gap-2 " + input}>
               <Search size={17} aria-hidden="true" />
@@ -206,7 +215,7 @@ export default function OperatorDashboard() {
               ["Preferred slot", [item.preferred_date, item.preferred_time].filter(Boolean).join(" · ")],
             ].filter(([, value]) => value);
             return (
-              <article key={item.id} className="space-y-3 rounded-2xl border border-[#dce5dc] p-4">
+              <article key={item.id} className="ops-case space-y-3" data-review={status === "human_review"}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h3 className="font-semibold">{item.case_reference || "Customer " + item.session_id.slice(0, 8)}</h3>
@@ -217,6 +226,10 @@ export default function OperatorDashboard() {
                     {statuses[status] || status.replaceAll("_", " ")}
                   </span>
                 </div>
+                {item.callback_phone && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#edf6ef] p-3">
+                  <div><p className="text-xs font-semibold">Callback requested</p>{item.customer_name && <p className="font-semibold">{item.customer_name}</p>}<p>{item.callback_phone}</p></div>
+                  <a className={secondary} href={"tel:" + item.callback_phone}><Phone size={16} />Call customer</a>
+                </div>}
                 {fields.length > 0 && <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
                   {fields.map(([label, value]) => <div key={label}><dt className="text-xs text-[#4f6460]">{label}</dt><dd className="font-medium">{value}</dd></div>)}
                 </dl>}

@@ -23,6 +23,9 @@ from memory_engine import (
     initialize_database,
     get_conversation_history,
     get_case_status,
+    request_callback,
+    has_session_contact,
+    save_session_contact,
 )
 
 initialize_database()
@@ -110,7 +113,7 @@ def history(session_id: UUID, response: Response, owner: UUID = Depends(require_
         raise HTTPException(404, "Session not found.")
     limit_requests("history", str(owner), 30)
     response.headers["Cache-Control"] = "no-store"
-    return {"messages": get_conversation_history(str(owner))}
+    return {"messages": get_conversation_history(str(owner)), "has_contact": has_session_contact(str(owner))}
 
 
 @app.get("/cases/{reference}")
@@ -161,6 +164,33 @@ def chat(payload: ChatRequest, request: Request, owner: UUID = Depends(require_s
             status_code=502,
             detail="AIRA is temporarily unavailable."
         )
+
+
+class CallbackRequest(BaseModel):
+    customer_name: str | None = Field(default=None, min_length=1, max_length=80)
+    phone: str = Field(pattern=r"^\+[1-9][0-9]{7,14}$", max_length=16)
+
+
+class SessionContact(CallbackRequest):
+    customer_name: str = Field(min_length=1, max_length=80)
+
+
+@app.put("/session/contact")
+def set_session_contact(payload: SessionContact, owner: UUID = Depends(require_session)):
+    limit_requests("contact", str(owner), 12)
+    name = payload.customer_name.strip()
+    if not name:
+        raise HTTPException(422, "Enter your name.")
+    save_session_contact(str(owner), name, payload.phone)
+    return {"saved": True}
+
+
+@app.post("/cases/{reference}/callback")
+def case_callback(reference: str, payload: CallbackRequest, owner: UUID = Depends(require_session)):
+    limit_requests("callback", str(owner), 12)
+    if not request_callback(reference.upper(), str(owner), payload.phone, (payload.customer_name or "").strip() or None):
+        raise HTTPException(404, "Open case not found in this session.")
+    return {"status": "requested"}
 
 
 def verify_operator(key):

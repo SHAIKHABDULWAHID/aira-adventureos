@@ -11,6 +11,7 @@ const greeting = {
 const samplePrompts = [
   ["Rafting quote", "How much is rafting for six people?"],
   ["Sample slots", "Any rafting slots for nine people?"],
+  ["Talk to an operator", "I want to talk to an operator"],
   ["Booking change", "Can I move booking AIRA-42 to Sunday morning?"],
 ];
 const casePattern = /\bAR-[A-F0-9]{12}\b/i;
@@ -29,6 +30,53 @@ function chatError(text, limited) {
   }
   return limited ? "You’ve reached the demo limit. Try again in a minute."
     : "AIRA couldn’t respond. Your message is ready to retry.";
+}
+
+function CallbackForm({ session, reference, onContactSaved }) {
+  const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const customer_name = fields.get("customer_name").trim();
+    if (!customer_name) { setFeedback("Please enter your name."); return; }
+    const phone = fields.get("phone").replace(/[ ()-]/g, "");
+    if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+      setFeedback("Include your country code, for example +91 followed by your mobile number.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const path = onContactSaved ? "/session/contact" : "/cases/" + encodeURIComponent(reference) + "/callback";
+      const response = await sessionFetch(session, path, {
+        method: onContactSaved ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone, customer_name }),
+      });
+      if (onContactSaved) {
+        if (response.ok) onContactSaved();
+        else setFeedback("Your contact details could not be saved. Please try again.");
+        return;
+      }
+      setFeedback(response.ok ? "Callback requested. Your operator can now call you about this case."
+        : "Could not request a callback. Check that your case is still open.");
+    } catch {
+      setFeedback("Connection unavailable. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <form className="mt-3 space-y-2" onSubmit={submit}>
+    {onContactSaved && <p className="font-semibold">Before we start, what’s your name and phone number?</p>}
+    <label className="block">Your name
+      <input className={inputStyle} name="customer_name" autoComplete="name" required maxLength={80} />
+    </label>
+    <label className="block">Callback number
+      <input name="phone" type="tel" autoComplete="tel" placeholder="+91 …" required maxLength={28}
+        className={inputStyle} onChange={() => setFeedback("")} />
+    </label>
+    <p>{onContactSaved ? "If you ask for an operator or AIRA needs help with your question, we’ll share these details with the operator handling your enquiry." : "Share your name and number with the operator for a call about this case."}</p>
+    <button className={secondary} disabled={saving}>{onContactSaved ? "Save and continue" : "Request a callback"}</button>
+    {feedback && <p role="status">{feedback}</p>}
+  </form>;
 }
 
 function CaseStatus({ session, initialReference, onExpired }) {
@@ -71,6 +119,7 @@ function CaseStatus({ session, initialReference, onExpired }) {
       {outcome?.status && (
         <div role="status" className="rounded-xl bg-[#e9f3ec] p-4 text-sm">
           <strong className="block">{outcome.reference} · {outcome.status === "resolved" ? "Resolved" : "Awaiting operator review"}</strong>
+          {outcome.status !== "resolved" && <CallbackForm key={outcome.reference} session={session} reference={outcome.reference} />}
           {outcome.booking_reference && <p className="mt-1">Booking {outcome.booking_reference}</p>}
           {[outcome.preferred_date, outcome.preferred_time].filter(Boolean).join(", ") &&
             <p>{[outcome.preferred_date, outcome.preferred_time].filter(Boolean).join(", ")}</p>}
@@ -86,6 +135,7 @@ export default function AiraWidget({ embedded = false, ref }) {
   const [session, setSession] = useState(null);
   const [access, setAccess] = useState("idle");
   const [accessKey, setAccessKey] = useState("");
+  const [hasContact, setHasContact] = useState(false);
   const [accessFeedback, setAccessFeedback] = useState("");
   const [messages, setMessages] = useState([greeting]);
   const [draft, setDraft] = useState("");
@@ -126,6 +176,7 @@ export default function AiraWidget({ embedded = false, ref }) {
       if (!history?.ok) throw new Error("Couldn’t load conversation");
 
       const data = await history.json();
+      setHasContact(data.has_contact === true);
       setMessages(data.messages.length ? data.messages : [greeting]);
       setSession(active);
       setAccessKey("");
@@ -231,7 +282,7 @@ export default function AiraWidget({ embedded = false, ref }) {
             )}
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#d5ebda] text-[#174b40]" aria-hidden="true"><Bot size={21} /></span>
             <h2 id="aira-panel-title" tabIndex={-1} ref={headingRef} className="min-w-0 flex-1 text-base font-semibold">{title}</h2>
-            {mode === "chat" && access === "ready" && (
+            {mode === "chat" && access === "ready" && hasContact && (
               <button type="button" aria-label="Switch to voice" onClick={startTalk} disabled={Boolean(pending)}
                 className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15"><Headphones size={19} /></button>
             )}
@@ -268,6 +319,9 @@ export default function AiraWidget({ embedded = false, ref }) {
               </form>
             )}
 
+            {["chat","voice"].includes(mode) && access === "ready" && !hasContact && (
+              <div className="p-5"><CallbackForm session={session} onContactSaved={() => setHasContact(true)} /></div>
+            )}
             {mode !== "home" && access === "error" && (
               <div className="space-y-3 p-5">
                 <p role="alert" className="text-sm text-red-800">{accessFeedback}</p>
@@ -275,7 +329,7 @@ export default function AiraWidget({ embedded = false, ref }) {
               </div>
             )}
 
-            {mode === "chat" && access === "ready" && (
+            {mode === "chat" && access === "ready" && hasContact && (
               <>
                 <div role="log" aria-label="Chat transcript" className="min-h-28 flex-1 space-y-3 overflow-y-auto bg-[#f5f8f3] p-4 [max-height:345px]">
                   {[...messages, ...(pending ? [{ role: "user", text: pending }] : [])].map((item, index) => {
@@ -287,6 +341,9 @@ export default function AiraWidget({ embedded = false, ref }) {
                           {item.role === "user" ? <p>{item.text}</p> :
                             <div className="space-y-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5">
                               <ReactMarkdown disallowedElements={["img", "a"]} unwrapDisallowed>{item.text}</ReactMarkdown>
+                              {reference && <details className="mt-2"><summary className="cursor-pointer font-semibold">Update callback details</summary>
+                                <CallbackForm session={session} reference={reference} />
+                              </details>}
                               {reference && <button type="button" className="font-semibold text-[#135246] underline underline-offset-2"
                                 onClick={() => track(reference)}>Check case status</button>}
                             </div>}
@@ -314,7 +371,7 @@ export default function AiraWidget({ embedded = false, ref }) {
               </>
             )}
 
-            {mode === "voice" && access === "ready" && (
+            {mode === "voice" && access === "ready" && hasContact && (
               <Suspense fallback={<p role="status" className="p-5 text-sm">Loading voice…</p>}>
                 <AiraVoice session={session} onExpired={onExpired} onOpenChat={() => setMode("chat")} onTurn={addTurn} />
               </Suspense>

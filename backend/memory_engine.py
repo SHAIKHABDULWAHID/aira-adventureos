@@ -108,6 +108,21 @@ def initialize_database():
                 case_reference TEXT NOT NULL REFERENCES enquiry_cases(reference)
             )
         """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS case_callbacks (
+                reference TEXT PRIMARY KEY REFERENCES enquiry_cases(reference),
+                phone TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS session_contacts (
+                session_id TEXT PRIMARY KEY, customer_name TEXT NOT NULL, phone TEXT NOT NULL
+            )
+        """)
+        if isinstance(connection, PostgresConnection):
+            connection.execute("ALTER TABLE case_callbacks ADD COLUMN IF NOT EXISTS customer_name TEXT")
+        elif "customer_name" not in {row["name"] for row in connection.execute("PRAGMA table_info(case_callbacks)")}:
+            connection.execute("ALTER TABLE case_callbacks ADD COLUMN customer_name TEXT")
         connection.commit()
 
     finally:
@@ -138,6 +153,13 @@ def save_conversation(
             case = _open_or_update_case(connection, session_id, details)
             assistant_reply = case_reply(case, details["language"])
 
+        elif decision_status == "human_review" and details:
+            reference = "AR-" + secrets.token_hex(6).upper()
+            connection.execute("INSERT INTO enquiry_cases(reference, session_id, intent) VALUES (?, ?, ?)",
+                               (reference, session_id, details["intent"]))
+            case = {"reference": reference}
+            assistant_reply += "\n\n" + reference
+
         turn = connection.execute("""
             INSERT INTO conversations (
                 session_id,
@@ -165,6 +187,11 @@ def save_conversation(
                 details.get("preferred_date"), details.get("preferred_time"),
             ))
         if case:
+            connection.execute("""
+                INSERT INTO case_callbacks(reference, customer_name, phone)
+                SELECT ?, customer_name, phone FROM session_contacts WHERE session_id = ?
+                ON CONFLICT(reference) DO NOTHING
+            """, (case["reference"], session_id))
             connection.execute("INSERT INTO case_turns VALUES (?, ?)", (turn_id, case["reference"]))
             connection.execute("""
                 UPDATE enquiry_cases
@@ -272,6 +299,42 @@ def get_conversation_history(session_id, limit=6):
     finally:
 
         connection.close()
+def has_session_contact(owner):
+    connection = get_connection()
+    try:
+        return connection.execute("SELECT 1 FROM session_contacts WHERE session_id = ?", (owner,)).fetchone() is not None
+    finally:
+        connection.close()
+
+
+def save_session_contact(owner, name, phone):
+    connection = get_connection()
+    try:
+        connection.execute("""
+            INSERT INTO session_contacts(session_id, customer_name, phone) VALUES (?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET customer_name = excluded.customer_name, phone = excluded.phone
+        """, (owner, name, phone))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def request_callback(reference, owner, phone, customer_name=None):
+    connection = get_connection()
+    try:
+        result = connection.execute("""
+            INSERT INTO case_callbacks(reference, phone, customer_name)
+            SELECT reference, ?, ? FROM enquiry_cases e
+            WHERE reference = ? AND session_id = ?
+              AND NOT EXISTS (SELECT 1 FROM enquiry_resolutions r WHERE r.conversation_id = e.first_turn_id)
+            ON CONFLICT(reference) DO UPDATE SET phone = excluded.phone, customer_name = excluded.customer_name
+        """, (phone, customer_name, reference, owner))
+        connection.commit()
+        return result.rowcount == 1
+    finally:
+        connection.close()
+
+
 def get_all_enquiries(session_id=None):
 
     connection = get_connection()
@@ -282,7 +345,7 @@ def get_all_enquiries(session_id=None):
             SELECT
                 COALESCE(e.first_turn_id, c.id) AS id, c.session_id, c.customer_message,
                 c.assistant_reply, c.decision_status, c.created_at,
-                e.reference AS case_reference, e.booking_reference,
+                e.reference AS case_reference, e.booking_reference, cb.phone AS callback_phone, cb.customer_name,
                 d.intent, d.language, d.activity, d.group_size,
                 COALESCE(e.preferred_date, d.preferred_date) AS preferred_date,
                 COALESCE(e.preferred_time, d.preferred_time) AS preferred_time,
@@ -291,6 +354,7 @@ def get_all_enquiries(session_id=None):
             LEFT JOIN enquiry_details AS d ON d.conversation_id = c.id
             LEFT JOIN case_turns AS t ON t.conversation_id = c.id
             LEFT JOIN enquiry_cases AS e ON e.reference = t.case_reference
+            LEFT JOIN case_callbacks AS cb ON cb.reference = e.reference
             LEFT JOIN enquiry_resolutions AS r ON r.conversation_id = COALESCE(e.first_turn_id, c.id)
             WHERE (e.reference IS NULL OR e.latest_turn_id = c.id)
                 AND (CAST(? AS TEXT) IS NULL OR c.session_id = ?)

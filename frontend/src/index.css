@@ -76,3 +76,27 @@ button:disabled { cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.ops-banner { position: relative; isolation: isolate; overflow: hidden; border-radius: 20px; background: #103d35; color: #fff; }
+.ops-banner img { position: absolute; z-index: -2; inset: 0 0 0 auto; width: 60%; height: 100%; object-fit: cover; object-position: center 60%; }
+.ops-banner::after { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg,#103d35 35%,#103d35e6 48%,#103d350d 92%); }
+.ops-banner > div { padding: clamp(24px,4vw,50px); }
+.ops-org { color: #f5cc91; font-weight: 700; font-size: .85rem; }
+.ops-banner h1 { margin: .35rem 0; font-size: clamp(2.25rem,5vw,4rem); line-height: 1.1; letter-spacing: -.055em; font-weight: 720; }
+.ops-banner p:last-child { color: #e0eee4; font-size: .92rem; }
+.ops-metrics { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; }
+.ops-metrics > div, .ops-queue { border: 1px solid #dbe2d8; border-radius: 16px; background: white; }
+.ops-metrics > div { padding: 18px 20px; }
+.ops-metrics > div:first-child { background: #fff4dc; border-color: #ebd6ac; }
+.ops-metrics span { display: flex; align-items: center; gap: 7px; font-size: .83rem; font-weight: 600; }
+.ops-metrics strong { display: block; margin-top: .45rem; font-size: 2.1rem; line-height: 1; font-variant-numeric: tabular-nums; }
+.ops-queue { padding: clamp(16px,3vw,30px); }
+.ops-tab { padding: 8px 14px; background: #f1f4ee; color: #33534a; font-weight: 600; font-size: .85rem; border-radius: 20px; }
+.ops-tab[aria-pressed=true] { background: #164e42; color: white; }
+.ops-case { border: 1px solid #dbe2d8; border-inline-start: 4px solid #94b3a6; padding: clamp(15px,2vw,24px); border-radius: 12px; overflow-wrap: anywhere; }
+.ops-case[data-review=true] { border-inline-start-color: #c18939; }
+@media (max-width: 680px) {
+  .ops-metrics { grid-template-columns: repeat(2,1fr); gap: 8px; }
+  .ops-metrics > div { padding: 14px; }
+  .ops-banner::after { background: linear-gradient(90deg,#103d35 8%,#103d35ee 48%,#103d3573); }
+}

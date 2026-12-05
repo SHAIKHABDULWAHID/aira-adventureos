@@ -6,6 +6,10 @@ NUMBERS = dict(zip("one two three four five six seven eight nine ten".split(), r
 ACTIVITIES = {"rafting": "rafting", "राफ्टिंग": "rafting", "bungee": "bungee",
               "बंजी": "bungee", "paragliding": "paragliding", "पैराग्लाइडिंग": "paragliding"}
 COUNT = r"\d{1,3}|" + "|".join(NUMBERS)
+GROUP_QUESTIONS = ("How many people are in your group?", "आपके समूह में कितने लोग हैं?",
+                   "Aapke group mein kitne log hain?")
+HINGLISH_PRICE = re.compile(rf"(?P<activity>{'|'.join(ACTIVITIES)}) (?:ka (?:rate|price)|kitne ka) (?:kya )?hai")
+CASUAL_PRICE = re.compile(rf"(?:how much (?:is|for)|what[’']s the price (?:of|for)) (?P<activity>river rafting|bungee jumping|{'|'.join(ACTIVITIES)})")
 DAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 TIME = r"morning|afternoon|evening"
 CHANGE = re.compile(
@@ -44,15 +48,24 @@ def parse_demo_enquiry(message, history):
     text = " ".join(message.casefold().strip(" .?!।").split())
     if CATALOG.fullmatch(text):
         return dict(intent="general", language="english")
+    for pattern, language in ((HINGLISH_PRICE, "hinglish"), (CASUAL_PRICE, "english")):
+        match = pattern.fullmatch(text)
+        if match:
+            return dict(intent="price", language=language, activity_id=ACTIVITIES[match["activity"]])
     booking = BOOK.fullmatch(text)
-    party = re.fullmatch(PARTY, text)
+    party = re.fullmatch(rf"(?:(?:we are|there are|hum) )?{PARTY}(?: log(?: hain)?)?", text)
     if party and history and len(history) >= 2:
         previous, response = history[-2:]
         if (previous["role"] == "user" and response["role"] == "assistant"
-                and response["text"] == "How many people are in your group?"):
-            booking = BOOK.fullmatch(previous["text"].casefold().strip(" .?!।"))
+                and response["text"].rstrip().endswith(GROUP_QUESTIONS)):
+            prior = parse_demo_enquiry(previous["text"], [])
+            if prior and prior["intent"] in ("booking", "price", "availability"):
+                count = party["count"]
+                size = int(count) if count.isdecimal() else NUMBERS[count]
+                if size > 0:
+                    return {**prior, "group_size": size, "multiple_participants": size > 1}
     if booking:
-        count = party["count"] if party else booking["count"]
+        count = booking["count"]
         size = int(count) if count and count.isdecimal() else NUMBERS.get(count)
         if size is None or size > 0:
             return dict(intent="booking", language="english", activity_id=ACTIVITIES[booking["activity"]],

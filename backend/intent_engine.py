@@ -150,6 +150,15 @@ RULES:
     Keep the earlier reference and requested slot on a follow-up to the same request.
     When a different booking reference is provided, do not reuse the previous booking’s slot.
 
+23. Use prior assistant questions to interpret elliptical replies (for example,
+    "six" after a group-size question). Assistant suggestions are not customer
+    facts. Only record a choice when the customer confirms it.
+24. Understand spelling errors, Hindi transliteration and code-switching.
+    A correction updates only the corrected field. When a short reply has
+    multiple plausible meanings, leave the ambiguous field null.
+25. Interpret references such as "that activity" from the current topic.
+    Never transfer a booking reference across unrelated enquiries.
+
 Return only structured information matching
 the supplied response schema.
 """
@@ -157,18 +166,20 @@ the supplied response schema.
 
 def extract_intent(message, history=None):
     greeting = message.strip().casefold().strip(" .!?।")
+    if greeting in ("talk to an operator", "i want to talk to an operator", "talk to operator", "speak to an operator"):
+        return CustomerIntent(intent="human_support", requires_human=True).model_dump()
     if re.fullmatch(r"hi+|hey+|hello+|namaste|namaskar|नमस्ते|नमस्कार", greeting):
         language = "hindi" if greeting in ("नमस्ते", "नमस्कार") else "english"
         return CustomerIntent(intent="greeting", language=language).model_dump()
 
-    customer_history = [
-        item["text"]
+    recent_turns = [
+        {"role": item["role"], "text": item["text"]}
         for item in (history or [])[-12:]
-        if item.get("role") == "user"
+        if item.get("role") in ("user", "assistant")
     ]
 
     conversation = {
-        "previous_customer_messages": customer_history,
+        "recent_conversation": recent_turns,
         "latest_customer_message": message
     }
 
