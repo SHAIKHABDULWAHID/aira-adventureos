@@ -1,0 +1,16 @@
+{
+  "conversation_config": {
+    "agent": {
+      "first_message": "Hi, I'm AIRA, your AI assistant. How can I help?"
+    },
+    "language_presets": {
+      "hi": {
+        "overrides": {
+          "agent": {
+            "first_message": "नमस्ते, मैं AIRA हूँ, आपकी AI असिस्टेंट। कैसे मदद करूँ?"
+          }
+        }
+      }
+    }
+  }
+}
