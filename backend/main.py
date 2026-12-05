@@ -14,7 +14,7 @@ from typing import Literal
 
 from ai_engine import generate_reply
 from operator_data import OPERATOR_DATA
-from session_access import client_address, issue_session, limit_requests, require_session
+from session_access import public_demo, client_address, issue_session, limit_requests, require_session
 
 from memory_engine import (
     get_all_enquiries,
@@ -178,32 +178,38 @@ def verify_operator(key):
         )
 
 
+def dashboard_scope(request: Request, x_operator_key: str | None = Header(default=None),
+                    x_aira_session: str | None = Header(default=None)):
+    if x_operator_key or not public_demo():
+        verify_operator(x_operator_key)
+        return None
+    return str(require_session(request, x_aira_session))
+
+
 @app.get("/operator/enquiries")
 def operator_enquiries(
     request: Request, response: Response,
-    x_operator_key: str | None = Header(default=None)
+    scope: str | None = Depends(dashboard_scope)
 ):
 
     limit_requests("operator", client_address(request), 80)
-    verify_operator(x_operator_key)
     response.headers["Cache-Control"] = "no-store"
 
     return {
-        "enquiries": get_all_enquiries()
+        "enquiries": get_all_enquiries(scope)
     }
 
 
 @app.get("/operator/summary")
 def operator_summary(
     request: Request, response: Response,
-    x_operator_key: str | None = Header(default=None)
+    scope: str | None = Depends(dashboard_scope)
 ):
 
     limit_requests("operator", client_address(request), 80)
-    verify_operator(x_operator_key)
     response.headers["Cache-Control"] = "no-store"
 
-    return get_dashboard_summary()
+    return get_dashboard_summary(scope)
 
 
 
@@ -216,14 +222,13 @@ def operator_resolve_enquiry(
     enquiry_id: int,
     resolution: EnquiryResolution,
     request: Request,
-    x_operator_key: str | None = Header(default=None),
+    scope: str | None = Depends(dashboard_scope),
 ):
     limit_requests("operator", client_address(request), 80)
-    verify_operator(x_operator_key)
     note = resolution.note.strip()
     if not note:
         raise HTTPException(400, "Enter a resolution note.")
-    if not resolve_enquiry(enquiry_id, note):
+    if not resolve_enquiry(enquiry_id, note, scope):
         raise HTTPException(409, "This enquiry is no longer open for review.")
     return {"status": "resolved"}
 

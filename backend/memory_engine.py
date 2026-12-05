@@ -272,7 +272,7 @@ def get_conversation_history(session_id, limit=6):
     finally:
 
         connection.close()
-def get_all_enquiries():
+def get_all_enquiries(session_id=None):
 
     connection = get_connection()
 
@@ -292,19 +292,24 @@ def get_all_enquiries():
             LEFT JOIN case_turns AS t ON t.conversation_id = c.id
             LEFT JOIN enquiry_cases AS e ON e.reference = t.case_reference
             LEFT JOIN enquiry_resolutions AS r ON r.conversation_id = COALESCE(e.first_turn_id, c.id)
-            WHERE e.reference IS NULL OR e.latest_turn_id = c.id
+            WHERE (e.reference IS NULL OR e.latest_turn_id = c.id)
+                AND (CAST(? AS TEXT) IS NULL OR c.session_id = ?)
             ORDER BY c.id DESC
             LIMIT 200
-        """).fetchall()
+        """, (session_id, session_id)).fetchall()
 
-        return [dict(row) for row in rows]
+        enquiries = [dict(row) for row in rows]
+        if session_id is not None:
+            for enquiry in enquiries:
+                enquiry.pop("resolution_note", None)
+        return enquiries
 
     finally:
 
         connection.close()
 
 
-def get_dashboard_summary():
+def get_dashboard_summary(session_id=None):
 
     connection = get_connection()
 
@@ -337,8 +342,9 @@ def get_dashboard_summary():
             LEFT JOIN case_turns AS t ON t.conversation_id = c.id
             LEFT JOIN enquiry_cases AS e ON e.reference = t.case_reference
             LEFT JOIN enquiry_resolutions AS r ON r.conversation_id = COALESCE(e.first_turn_id, c.id)
-            WHERE e.reference IS NULL OR e.latest_turn_id = c.id
-        """).fetchone()
+            WHERE (e.reference IS NULL OR e.latest_turn_id = c.id)
+                AND (CAST(? AS TEXT) IS NULL OR c.session_id = ?)
+        """, (session_id, session_id)).fetchone()
 
         return dict(row)
 
@@ -347,17 +353,18 @@ def get_dashboard_summary():
         connection.close()
 
 
-def resolve_enquiry(conversation_id, note):
+def resolve_enquiry(conversation_id, note, session_id=None):
     connection = get_connection()
     try:
         result = connection.execute("""
             INSERT INTO enquiry_resolutions (conversation_id, note, resolved_at)
             SELECT id, ?, ? FROM conversations
             WHERE id = ? AND decision_status = 'human_review'
+                AND (CAST(? AS TEXT) IS NULL OR session_id = ?)
                 AND (NOT EXISTS (SELECT 1 FROM case_turns WHERE conversation_id = conversations.id)
                      OR EXISTS (SELECT 1 FROM enquiry_cases WHERE first_turn_id = conversations.id))
             ON CONFLICT(conversation_id) DO NOTHING
-        """, (note, datetime.now(timezone.utc).isoformat(), conversation_id))
+        """, (note, datetime.now(timezone.utc).isoformat(), conversation_id, session_id, session_id))
         connection.commit()
         return result.rowcount == 1
     finally:

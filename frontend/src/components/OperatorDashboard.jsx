@@ -1,7 +1,31 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Compass, Headphones, IndianRupee, LockKeyhole, LogOut, MessageCircle, RefreshCw, Search, Users } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { API } from "../api";
+
+import { forgetSession, getSession, sessionFetch } from "../session";
+
+const staff = new URLSearchParams(window.location.search).has("staff");
+
+async function dashboardFetch(path, key, options = {}) {
+  if (staff) return fetch(API + path, { ...options, cache: "no-store", headers: { ...options.headers, "X-Operator-Key": key } });
+  let session = await getSession();
+  if (!session) throw new Error("Customer demo access is required.");
+  let response = await sessionFetch(session, path, options);
+  if (response.status === 401) {
+    forgetSession(session);
+    session = await getSession();
+    if (session) response = await sessionFetch(session, path, options);
+  }
+  return response;
+}
+
+async function fetchDashboard(key) {
+  const [summary, enquiries] = await Promise.all([dashboardFetch("/operator/summary", key), dashboardFetch("/operator/enquiries", key)]);
+  if (staff && summary.status === 401) throw new Error("Invalid operator access key.");
+  if (!summary.ok || !enquiries.ok) throw new Error("Unable to load enquiries. Try again.");
+  return { summary: await summary.json(), enquiries: (await enquiries.json()).enquiries };
+}
 
 const statuses = {
   human_review: "Needs review",
@@ -29,18 +53,16 @@ export default function OperatorDashboard() {
   const [filter, setFilter] = useState("human_review");
 
   async function readDashboard() {
-    const options = { headers: { "X-Operator-Key": key }, cache: "no-store" };
-    const [summary, enquiries] = await Promise.all([
-      fetch(API + "/operator/summary", options),
-      fetch(API + "/operator/enquiries", options),
-    ]);
-    if ([summary, enquiries].some(response => response.status === 401)) {
-      setDashboard(null);
-      throw new Error("Invalid operator access key.");
-    }
-    if (!summary.ok || !enquiries.ok) throw new Error("Unable to load enquiries. Try again.");
-    setDashboard({ summary: await summary.json(), enquiries: (await enquiries.json()).enquiries });
+    setDashboard(await fetchDashboard(key));
   }
+
+  useEffect(() => {
+    if (staff) return;
+    let active = true;
+    fetchDashboard("").then(data => { if (active) setDashboard(data); })
+      .catch(err => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, []);
 
   async function load(event) {
     event?.preventDefault();
@@ -64,9 +86,9 @@ export default function OperatorDashboard() {
     setError("");
     setNotice("");
     try {
-      const response = await fetch(API + "/operator/enquiries/" + item.id + "/resolve", {
+      const response = await dashboardFetch("/operator/enquiries/" + item.id + "/resolve", key, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Operator-Key": key },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ note }),
       });
       if (response.status === 409) {
@@ -82,6 +104,13 @@ export default function OperatorDashboard() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!staff && !dashboard) {
+    return <main className="p-8"><h1 className="text-2xl font-bold">Demo operator dashboard</h1>
+      <p role="status">{error || "Opening dashboard…"}</p>
+      {error && <button className={secondary} onClick={load}>Retry</button>}
+    </main>;
   }
 
   if (!dashboard) {
@@ -127,16 +156,16 @@ export default function OperatorDashboard() {
           <a href="/" className="brand"><span className="brand-icon"><Compass size={21} aria-hidden="true" /></span>AdventureOS</a>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={secondary} onClick={load} disabled={busy}><RefreshCw size={16} aria-hidden="true" /> Refresh</button>
-            <button type="button" className={secondary} disabled={busy} onClick={() => {
+            {staff ? <button type="button" className={secondary} disabled={busy} onClick={() => {
               setDashboard(null); setKey(""); setNotice(""); setError(""); setSearch(""); setFilter("human_review");
-            }}><LogOut size={16} aria-hidden="true" /> Sign out</button>
+            }}><LogOut size={16} aria-hidden="true" /> Sign out</button> : <a href="/operator?staff" className={secondary}>Staff access</a>}
           </div>
         </div>
       </header>
       <main className="mx-auto max-w-6xl space-y-5 px-5 py-7">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">RapidQuest Adventures</h1>
-          <p className="mt-1 text-sm text-[#4f6460]">Demo operator dashboard</p>
+          <p className="mt-1 text-sm text-[#4f6460]">{staff ? "Operator dashboard" : "Enquiries from this browser’s demo session"}</p>
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {stats.map(([label, value, Icon]) => (
@@ -201,7 +230,7 @@ export default function OperatorDashboard() {
                     <ReactMarkdown disallowedElements={["img", "a"]} unwrapDisallowed>{item.assistant_reply}</ReactMarkdown>
                   </div>
                 </details>
-                {item.resolved_at && <p className="text-sm"><strong>Operator note</strong> {item.resolution_note}</p>}
+                {item.resolution_note && <p className="text-sm"><strong>Operator note</strong> {item.resolution_note}</p>}
                 {status === "human_review" && (
                   <form className="flex flex-wrap gap-2" onSubmit={event => resolve(event, item)}>
                     <input name="resolution" aria-label="Resolution note" placeholder="Add an internal resolution note"
