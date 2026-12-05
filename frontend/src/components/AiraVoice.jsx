@@ -125,13 +125,17 @@ function VoiceCall({ session, onTurn, onOpenChat, onExpired }) {
         fail("You’ve reached the voice limit. Wait a minute or continue in chat.");
         return;
       }
+      if (response.status === 503) {
+        fail("Voice calls are unavailable while ElevenLabs is being configured. You can continue in chat.");
+        return;
+      }
       if (!response.ok) throw new Error("Token request failed");
 
       const { token } = await response.json();
       if (attemptRef.current !== attempt) return;
       if (typeof token !== "string" || !token) throw new Error("Missing voice token");
       setPhase("joining");
-      startSession({ conversationToken: token, connectionType: "webrtc" });
+      await startSession({ conversationToken: token, connectionType: "webrtc" });
     } catch {
       fail("AIRA couldn’t start the call. Retry or continue in chat.");
     }

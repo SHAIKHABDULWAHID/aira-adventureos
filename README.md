@@ -49,7 +49,7 @@ Add this script to a demo host page.
 <script src="http://127.0.0.1:5173/aira-embed.js" defer></script>
 ```
 
-For a hosted demo, use HTTPS for the frontend and API. Set `VITE_API_URL` at build time and `AIRA_ALLOWED_ORIGINS` on the API to the frontend origin. The host page must allow microphone access for the widget frame. Before hosting, set a strong, different `AIRA_DEMO_ACCESS_KEY` in the backend environment and give it only to demo reviewers. Visitors enter it once to obtain a session. The frontend must never embed the access or operator key. The backend refuses new sessions on non-localhost hosts without a configured demo key. Chat and voice have per-session and per-address limits. Limits are in memory for the single-worker demo.
+For a hosted demo, use HTTPS for the frontend and API. Set `VITE_API_URL` at build time and `AIRA_ALLOWED_ORIGINS` on the API to the frontend origin. The host page must allow microphone access for the widget frame. Set `AIRA_PUBLIC_DEMO=true` to let visitors start a private browser session automatically. The Render deployment uses this setting. For an invitation-only deployment, disable this setting and configure `AIRA_DEMO_ACCESS_KEY`. Keep the key stable to preserve existing session tokens. The operator dashboard uses its own key in both modes. Chat and voice have per-session and per-address limits. Limits are in memory for the single-worker demo.
 
 ## Checks
 

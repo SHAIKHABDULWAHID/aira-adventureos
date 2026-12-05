@@ -148,6 +148,12 @@ def make_decision(data):
         ))
 
     if not activity:
+        if intent == "greeting":
+            return result("information", say(
+                "Hi, I’m AIRA. How can I help?",
+                "नमस्ते, मैं AIRA हूँ। कैसे मदद करूँ?",
+                "Hi, main AIRA hoon. Kaise madad karoon?",
+            ))
         if intent == "general":
             names = []
             for item in OPERATOR_DATA["activities"]:

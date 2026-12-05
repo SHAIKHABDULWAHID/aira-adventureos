@@ -17,6 +17,7 @@ class EnquiryFlowTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "GEMINI_API_KEY": "fixture-key",
             "AIRA_DEMO_ACCESS_KEY": "",
+            "AIRA_PUBLIC_DEMO": "false",
             "OPERATOR_DEMO_KEY": "review-key",
             "ELEVENLABS_API_KEY": "sk_fixture",
             "ELEVENLABS_AGENT_ID": "agent_fixture",
@@ -76,6 +77,16 @@ class EnquiryFlowTest(unittest.TestCase):
                 self.assertEqual(self.client.get("/voice/token", headers=visitor).status_code, 429)
                 self.assertEqual(upstream.call_count, 6)
 
+    def test_public_demo_sessions(self):
+        with patch.dict(os.environ, {"AIRA_DEMO_ACCESS_KEY": "existing-key"}):
+            existing_id, existing = self.new_session({"X-Demo-Key": "existing-key"})
+            with patch.dict(os.environ, {"AIRA_PUBLIC_DEMO": "true"}):
+                fresh_id, fresh = self.new_session(json={"legacy_session_id": existing_id})
+                self.assertNotEqual(existing_id, fresh_id)
+                self.assertEqual(self.client.get(f"/history/{existing_id}", headers=existing).status_code, 200)
+                self.assertEqual(self.client.get(f"/history/{existing_id}", headers=fresh).status_code, 404)
+                self.assertNotEqual(self.client.get("/operator/summary").status_code, 200)
+
     def test_restores_legacy_local_history_once(self):
         from uuid import uuid4
 
@@ -96,6 +107,20 @@ class EnquiryFlowTest(unittest.TestCase):
         self.assertIn("₹4,800", reply)
         self.assertIn("कुल डेमो कीमत", reply)
         self.assertNotIn("Group size", reply)
+
+    def test_chat_greeting_and_catalog_during_model_outage(self):
+        _, owner = self.new_session()
+        with patch("intent_engine.get_client", side_effect=RuntimeError("Model unavailable")) as model:
+            for message, expected in [("Hii!", "How can I help?"), ("नमस्ते।", "कैसे मदद करूँ?")]:
+                response = self.client.post("/chat", headers=owner, json={"message": message})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(expected, response.json()["reply"])
+            model.assert_not_called()
+
+            with self.assertLogs(level="ERROR"):
+                catalog = self.client.post("/chat", headers=owner, json={"message": "What adventures do you offer?"})
+            self.assertEqual(catalog.status_code, 200)
+            self.assertIn("River Rafting", catalog.json()["reply"])
 
 
 if __name__ == "__main__":
