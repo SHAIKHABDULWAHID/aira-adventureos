@@ -4,6 +4,7 @@ import json
 import logging
 import re
 
+from functools import lru_cache
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -13,19 +14,22 @@ from pydantic import BaseModel, Field
 
 load_dotenv()
 
-client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY"),
-    http_options=types.HttpOptions(
-        timeout=15000,
-        retry_options=types.HttpRetryOptions(
-            attempts=3,
-            initial_delay=1.0,
-            max_delay=4.0,
-            exp_base=2,
-            http_status_codes=[500, 502, 503, 504]
+@lru_cache(maxsize=1)
+def get_client():
+    return genai.Client(
+        api_key=os.getenv("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(
+            timeout=15000,
+            retry_options=types.HttpRetryOptions(
+                attempts=3,
+                initial_delay=1.0,
+                max_delay=4.0,
+                exp_base=2,
+                http_status_codes=[500, 502, 503, 504]
+            )
         )
     )
-)
+
 MODEL = os.getenv(
     "GEMINI_MODEL",
     "gemini-3.5-flash-lite"
@@ -164,7 +168,7 @@ def extract_intent(message, history=None):
 
     try:
 
-        response = client.models.generate_content(
+        response = get_client().models.generate_content(
             model=MODEL,
             contents=json.dumps(
                 conversation,
