@@ -1,0 +1,7 @@
+{
+  "framework": "vite",
+  "rewrites": [
+    { "source": "/operator", "destination": "/index.html" },
+    { "source": "/embed", "destination": "/index.html" }
+  ]
+}

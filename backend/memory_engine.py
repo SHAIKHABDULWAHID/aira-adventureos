@@ -1,5 +1,8 @@
-
+import os
 import sqlite3
+
+import psycopg
+from psycopg.rows import dict_row
 
 import secrets
 
@@ -14,9 +17,16 @@ from datetime import datetime, timezone
 DB_PATH = Path(__file__).resolve().parent / "adventureos.db"
 
 
-# Connect to the database
+class PostgresConnection(psycopg.Connection):
+    def execute(self, query, params=None):
+        # The shared queries use SQLite's positional parameter markers.
+        return super().execute(query.replace("?", "%s"), params)
+
 
 def get_connection():
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        return PostgresConnection.connect(database_url, row_factory=dict_row, connect_timeout=10)
 
     connection = sqlite3.connect(
         DB_PATH,
@@ -36,9 +46,10 @@ def initialize_database():
 
     try:
 
-        connection.execute("""
+        id_type = "SERIAL PRIMARY KEY" if isinstance(connection, PostgresConnection) else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        connection.execute(f"""
             CREATE TABLE IF NOT EXISTS conversations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {id_type},
                 session_id TEXT NOT NULL,
                 customer_message TEXT NOT NULL,
                 assistant_reply TEXT NOT NULL,
@@ -120,11 +131,14 @@ def save_conversation(
 
         case = None
         if decision_status == "human_review" and details and details["intent"] in ("cancellation", "rescheduling"):
-            connection.execute("BEGIN IMMEDIATE")
+            if isinstance(connection, PostgresConnection):
+                connection.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (str(session_id),))
+            else:
+                connection.execute("BEGIN IMMEDIATE")
             case = _open_or_update_case(connection, session_id, details)
             assistant_reply = case_reply(case, details["language"])
 
-        row = connection.execute("""
+        turn = connection.execute("""
             INSERT INTO conversations (
                 session_id,
                 customer_message,
@@ -132,7 +146,7 @@ def save_conversation(
                 decision_status,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?) RETURNING id
         """, (
             session_id,
             customer_message,
@@ -141,21 +155,22 @@ def save_conversation(
             datetime.now(timezone.utc).isoformat()
         ))
 
+        turn_id = turn.fetchone()["id"]
         if details:
             connection.execute("""
                 INSERT INTO enquiry_details VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (
-                row.lastrowid, details["intent"], details["language"],
+                turn_id, details["intent"], details["language"],
                 details.get("activity_id"), details.get("group_size"),
                 details.get("preferred_date"), details.get("preferred_time"),
             ))
         if case:
-            connection.execute("INSERT INTO case_turns VALUES (?, ?)", (row.lastrowid, case["reference"]))
+            connection.execute("INSERT INTO case_turns VALUES (?, ?)", (turn_id, case["reference"]))
             connection.execute("""
                 UPDATE enquiry_cases
                 SET first_turn_id = COALESCE(first_turn_id, ?), latest_turn_id = ?
                 WHERE reference = ?
-            """, (row.lastrowid, row.lastrowid, case["reference"]))
+            """, (turn_id, turn_id, case["reference"]))
         connection.commit()
         return assistant_reply
 
