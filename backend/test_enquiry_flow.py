@@ -108,6 +108,20 @@ class EnquiryFlowTest(unittest.TestCase):
         self.assertIn("कुल डेमो कीमत", reply)
         self.assertNotIn("Group size", reply)
 
+    def test_chat_greeting_and_catalog_during_model_outage(self):
+        _, owner = self.new_session()
+        with patch("intent_engine.get_client", side_effect=RuntimeError("Model unavailable")) as model:
+            for message, expected in [("Hii!", "How can I help?"), ("नमस्ते।", "कैसे मदद करूँ?")]:
+                response = self.client.post("/chat", headers=owner, json={"message": message})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(expected, response.json()["reply"])
+            model.assert_not_called()
+
+            with self.assertLogs(level="ERROR"):
+                catalog = self.client.post("/chat", headers=owner, json={"message": "What adventures do you offer?"})
+            self.assertEqual(catalog.status_code, 200)
+            self.assertIn("River Rafting", catalog.json()["reply"])
+
 
 if __name__ == "__main__":
     unittest.main()

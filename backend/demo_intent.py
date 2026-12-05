@@ -34,10 +34,16 @@ HINDI_QUOTE = re.compile(
 SLOTS = re.compile(
     rf"(?:any|check|show) (?P<activity>{ACTIVITY}) slots for (?P<count>{COUNT})(?: people| persons| rafters)?"
 )
+CATALOG = re.compile(
+    r"(?:what (?:adventures|activities) (?:do you offer|are available)|"
+    r"what can (?:i|we) do|(?:show|list) (?:me )?(?:your |the )?(?:adventures|activities))"
+)
 
 
 def parse_demo_enquiry(message, history):
     text = " ".join(message.casefold().strip(" .?!।").split())
+    if CATALOG.fullmatch(text):
+        return dict(intent="general", language="english")
     booking = BOOK.fullmatch(text)
     party = re.fullmatch(PARTY, text)
     if party and history and len(history) >= 2:

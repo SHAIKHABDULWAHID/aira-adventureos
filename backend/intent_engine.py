@@ -43,6 +43,7 @@ class CustomerIntent(BaseModel):
 
     intent: Literal[
         "general",
+        "greeting",
         "price",
         "availability",
         "safety",
@@ -155,6 +156,10 @@ the supplied response schema.
 
 
 def extract_intent(message, history=None):
+    greeting = message.strip().casefold().strip(" .!?।")
+    if re.fullmatch(r"hi+|hey+|hello+|namaste|namaskar|नमस्ते|नमस्कार", greeting):
+        language = "hindi" if greeting in ("नमस्ते", "नमस्कार") else "english"
+        return CustomerIntent(intent="greeting", language=language).model_dump()
 
     customer_history = [
         item["text"]
