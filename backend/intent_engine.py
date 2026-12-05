@@ -20,6 +20,7 @@ def get_client():
     return genai.Client(
         api_key=os.getenv("GEMINI_API_KEY"),
         http_options=types.HttpOptions(
+            base_url=os.getenv("AIRA_CHAT_MODEL_URL"),
             timeout=15000,
             retry_options=types.HttpRetryOptions(
                 attempts=3,
