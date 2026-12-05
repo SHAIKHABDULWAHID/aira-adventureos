@@ -1,0 +1,102 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import memory_engine
+import session_access
+
+
+class EnquiryFlowTest(unittest.TestCase):
+    def setUp(self):
+        scratch = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(memory_engine, "DB_PATH", Path(scratch) / "test.db"))
+        self.enterContext(patch.dict(os.environ, {
+            "GEMINI_API_KEY": "fixture-key",
+            "AIRA_DEMO_ACCESS_KEY": "",
+            "OPERATOR_DEMO_KEY": "review-key",
+            "ELEVENLABS_API_KEY": "sk_fixture",
+            "ELEVENLABS_AGENT_ID": "agent_fixture",
+        }))
+        from main import app
+        memory_engine.initialize_database()
+        session_access._counts.clear()
+        self.client = self.enterContext(TestClient(app, base_url="http://localhost"))
+        self.operator = {"X-Operator-Key": "review-key"}
+
+    def new_session(self, headers=None, json=None):
+        response = self.client.post("/session", json=json or {}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        session = response.json()
+        return session["id"], {"X-AIRA-Session": session["token"]}
+
+    def test_case_follow_up_and_resolution(self):
+        session_id, owner = self.new_session()
+        _, another_visitor = self.new_session()
+        first = {"intent": "rescheduling", "language": "hindi", "preferred_date": "रविवार"}
+        second = {**first, "booking_reference": "AIRA-42", "preferred_time": "सुबह"}
+        with patch("ai_engine.extract_intent", side_effect=(first, second)):
+            reply = self.client.post("/chat", headers=owner, json={"message": "रविवार को ले जाएँ"}).json()["reply"]
+            reference = next(value for value in reply.split() if value.startswith("AR-"))
+            follow_up = self.client.post("/chat", headers=owner, json={"message": "AIRA-42 सुबह"}).json()["reply"]
+        self.assertIn(reference, follow_up)
+        self.assertNotIn("बुकिंग नंबर मिलने पर", follow_up)
+        self.assertEqual(self.client.get(f"/history/{session_id}", headers=another_visitor).status_code, 404)
+        self.assertEqual(self.client.get(f"/cases/{reference}", headers=another_visitor).status_code, 404)
+        self.assertEqual(len(self.client.get(f"/history/{session_id}", headers=owner).json()["messages"]), 4)
+
+        queue = self.client.get("/operator/enquiries", headers=self.operator).json()["enquiries"]
+        self.assertEqual(len(queue), 1)
+        self.assertEqual(queue[0]["case_reference"], reference)
+        self.assertEqual(queue[0]["booking_reference"], "AIRA-42")
+        self.assertEqual(self.client.get("/operator/summary", headers=self.operator).json()["review_enquiries"], 1)
+        url = f"/operator/enquiries/{queue[0]['id']}/resolve"
+        self.assertEqual(self.client.post(url, headers=self.operator, json={"note": "Internal note"}).status_code, 200)
+        self.assertEqual(self.client.post(url, headers=self.operator, json={"note": "Duplicate"}).status_code, 409)
+        case = self.client.get(f"/cases/{reference}", headers=owner).json()
+        self.assertEqual(case["status"], "resolved")
+        self.assertNotIn("resolution_note", case)
+        self.assertEqual(self.client.get("/operator/summary", headers=self.operator).json()["review_enquiries"], 0)
+
+    def test_gate_rejects_old_sessions_and_protects_credits(self):
+        _, local_session = self.new_session()
+        self.assertEqual(self.client.get("/voice/token").status_code, 401)
+        self.assertEqual(self.client.post("/chat", json={"message": "Hello"}).status_code, 401)
+        with patch.dict(os.environ, {"AIRA_DEMO_ACCESS_KEY": "visitor-key"}):
+            self.assertEqual(self.client.post("/session", json={}).status_code, 401)
+            self.assertEqual(self.client.get("/voice/token", headers=local_session).status_code, 401)
+            _, visitor = self.new_session({"X-Demo-Key": "visitor-key"})
+            with patch("main.httpx.get") as upstream:
+                upstream.return_value.json.return_value = {"token": "mock-token"}
+                for _ in range(6):
+                    self.assertEqual(self.client.get("/voice/token", headers=visitor).status_code, 200)
+                self.assertEqual(self.client.get("/voice/token", headers=visitor).status_code, 429)
+                self.assertEqual(upstream.call_count, 6)
+
+    def test_restores_legacy_local_history_once(self):
+        from uuid import uuid4
+
+        legacy = str(uuid4())
+        memory_engine.save_conversation(legacy, "Can we go rafting?", "Let’s check.", "information")
+        session_id, owner = self.new_session(json={"legacy_session_id": legacy})
+        self.assertEqual(session_id, legacy)
+        history = self.client.get(f"/history/{session_id}", headers=owner)
+        self.assertEqual(history.json()["messages"][0]["text"], "Can we go rafting?")
+        self.assertEqual(self.client.post("/session", json={"legacy_session_id": legacy}).status_code, 409)
+
+    def test_hindi_quote_keeps_price_and_translates_labels(self):
+        from decision_engine import make_decision
+
+        reply = make_decision({"intent": "price", "language": "hindi",
+                               "activity_id": "rafting", "group_size": 6,
+                               "multiple_participants": True})["reply"]
+        self.assertIn("₹4,800", reply)
+        self.assertIn("कुल डेमो कीमत", reply)
+        self.assertNotIn("Group size", reply)
+
+
+if __name__ == "__main__":
+    unittest.main()

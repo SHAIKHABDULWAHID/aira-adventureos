@@ -1,380 +1,337 @@
-
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { ArrowLeft, Bot, CircleHelp, Headphones, Languages, LoaderCircle, MessageCircle, Search, Send, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import { forgetSession, getSession, sessionFetch } from "../session";
 
-import {
-  Bot,
-  X,
-  MessageCircle,
-  Phone,
-  Send,
-  ArrowLeft,
-  Mic,
-  Globe
-} from "lucide-react";
+const AiraVoice = lazy(() => import("./AiraVoice"));
+const greeting = {
+  role: "assistant",
+  text: "Hi, I’m AIRA. I can help with group prices, sample availability, and booking changes.",
+};
+const samplePrompts = [
+  ["Rafting quote", "How much is rafting for six people?"],
+  ["Sample slots", "Any rafting slots for nine people?"],
+  ["Booking change", "Can I move booking AIRA-42 to Sunday morning?"],
+];
+const casePattern = /\bAR-[A-F0-9]{12}\b/i;
+const primary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#135246] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0b3f35] disabled:opacity-55";
+const secondary = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#d2e1da] px-4 py-2.5 text-sm font-semibold text-[#174b40] hover:bg-[#edf6ef]";
+const inputStyle = "w-full min-w-0 rounded-xl border border-[#cedcd4] bg-white px-3 py-2.5 text-sm placeholder:text-[#61736a]";
 
-export default function AiraWidget() {
+function chatError(text, limited) {
+  if (/\p{Script=Devanagari}/u.test(text)) {
+    return limited ? "बहुत से अनुरोध आए हैं। थोड़ी देर बाद फिर कोशिश करें।"
+      : "इस समय जवाब नहीं मिल सका। कृपया फिर से कोशिश करें।";
+  }
+  if (/\b(kitna|kitne|kitni|chahiye|kya|karo|karna|hum|hai|hain|mein)\b/i.test(text)) {
+    return limited ? "Kaafi requests aayi hain. Thodi der baad phir try karein."
+      : "Abhi jawab nahi mila. Phir se try karein.";
+  }
+  return limited ? "You’ve reached the demo limit. Try again in a minute."
+    : "AIRA couldn’t respond. Your message is ready to retry.";
+}
 
-  const [isOpen, setIsOpen] = useState(false);
-  const [mode, setMode] = useState("home");
-  const [message, setMessage] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
+function CaseStatus({ session, initialReference, onExpired }) {
+  const [reference, setReference] = useState(initialReference);
+  const [outcome, setOutcome] = useState(null);
+  const [busy, setBusy] = useState(false);
 
-  const messagesEndRef = useRef(null);
-  const requestInProgress = useRef(false);
-
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      text: "Hey, adventurer! I'm AIRA. How can I help you today?"
-    }
-  ]);
-
-  // Automatically scroll to the latest message
-
-  useEffect(() => {
-    if (isOpen && mode === "chat") {
-      messagesEndRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest"
-      });
-    }
-  }, [messages, isLoading, mode, isOpen]);
-
-  // Send customer messages to the backend
-
-  const sendMessage = async () => {
-
-    if (!message.trim() || requestInProgress.current) return;
-
-    requestInProgress.current = true;
-
-    const userMessage = message.trim();
-
-    const history = messages
-      .filter((item) => !item.isError)
-      .slice(-12)
-      .map(({ role, text }) => ({ role, text }));
-
-    setMessages((previous) => [
-      ...previous,
-      {
-        role: "user",
-        text: userMessage
-      }
-    ]);
-
-    setMessage("");
-    setIsLoading(true);
-
+  async function lookUp(event) {
+    event.preventDefault();
+    setBusy(true);
+    setOutcome(null);
     try {
-
-      const response = await fetch(
-        "http://127.0.0.1:8000/chat",
-        {
-          method: "POST",
-
-          headers: {
-            "Content-Type": "application/json"
-          },
-
-          body: JSON.stringify({
-            message: userMessage,
-            history: history
-          })
-        }
-      );
-
+      const response = await sessionFetch(session, "/cases/" + encodeURIComponent(reference.trim().toUpperCase()));
+      if (response.status === 401) { onExpired(session); return; }
       if (!response.ok) {
-        throw new Error("Backend request failed");
+        setOutcome({ error: response.status === 404 ? "That case wasn’t found in this chat."
+          : "Case status is temporarily unavailable. Try again shortly." });
+        return;
       }
-
-      const data = await response.json();
-
-      if (typeof data.reply !== "string") {
-        throw new Error("Invalid AI response");
-      }
-
-      setMessages((previous) => [
-        ...previous,
-        {
-          role: "assistant",
-          text: data.reply
-        }
-      ]);
-
-    } catch (error) {
-
-      console.error("AIRA Error:", error);
-
-      setMessages((previous) => [
-        ...previous,
-        {
-          role: "assistant",
-          text: "Sorry, I'm temporarily unavailable. Please try again.",
-          isError: true
-        }
-      ]);
-
+      setOutcome(await response.json());
+    } catch {
+      setOutcome({ error: "Case status is temporarily unavailable. Try again shortly." });
     } finally {
-
-      setIsLoading(false);
-      requestInProgress.current = false;
-
+      setBusy(false);
     }
-  };
+  }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50">
-
-      {isOpen && (
-        <div className="mb-4 w-[360px] max-w-[calc(100vw-40px)] overflow-hidden rounded-3xl border border-orange-100 bg-white shadow-2xl">
-
-          {/* Header */}
-
-          <div className="flex items-center justify-between bg-orange-600 p-4 text-white">
-
-            <div className="flex items-center gap-3">
-
-              {mode !== "home" && (
-                <button
-                  aria-label="Go back"
-                  onClick={() => setMode("home")}
-                >
-                  <ArrowLeft size={20} />
-                </button>
-              )}
-
-              <div className="rounded-full bg-white/20 p-3">
-                <Bot size={28} />
-              </div>
-
-              <div>
-                <h2 className="text-lg font-bold">
-                  AIRA
-                </h2>
-
-                <p className="text-xs text-orange-100">
-                  Your Adventure Assistant
-                </p>
-              </div>
-
-            </div>
-
-            <button
-              aria-label="Close assistant"
-              onClick={() => setIsOpen(false)}
-            >
-              <X size={22} />
-            </button>
-
-          </div>
-
-          {/* Home Screen */}
-
-          {mode === "home" && (
-            <div className="space-y-5 p-6">
-
-              <div className="mx-auto flex h-24 w-24 items-center justify-center rounded-full bg-orange-100 text-orange-600">
-                <Bot size={55} />
-              </div>
-
-              <div className="text-center">
-
-                <h2 className="text-2xl font-bold text-gray-900">
-                  Hey, Adventurer! 👋
-                </h2>
-
-                <p className="mt-2 text-sm text-gray-500">
-                  Let's make your next adventure unforgettable.
-                  How can I help you?
-                </p>
-
-              </div>
-
-              <button
-                onClick={() => setMode("chat")}
-                className="flex w-full items-center justify-center gap-3 rounded-xl bg-orange-600 py-3 font-semibold text-white hover:bg-orange-700"
-              >
-                <MessageCircle size={20} />
-                Chat with AIRA
-              </button>
-
-              <button
-                onClick={() => setMode("voice")}
-                className="flex w-full items-center justify-center gap-3 rounded-xl border border-orange-600 py-3 font-semibold text-orange-600 hover:bg-orange-50"
-              >
-                <Phone size={20} />
-                Talk to AIRA
-              </button>
-
-              <div className="flex items-center justify-center gap-2 text-xs text-gray-500">
-                <Globe size={15} />
-                English · Hindi · Hinglish
-              </div>
-
-            </div>
-          )}
-
-          {/* Chat Screen */}
-
-          {mode === "chat" && (
-            <div>
-
-              <div
-                aria-live="polite"
-                className="h-80 space-y-4 overflow-y-auto bg-gray-50 p-4"
-              >
-
-                {messages.map((item, index) => (
-                  <div
-                    key={index}
-                    className={`flex ${
-                      item.role === "user"
-                        ? "justify-end"
-                        : "justify-start"
-                    }`}
-                  >
-
-                    <div
-                      className={`max-w-[85%] break-words rounded-2xl px-4 py-3 text-sm ${
-                        item.role === "user"
-                          ? "bg-orange-600 text-white"
-                          : "border bg-white text-gray-700"
-                      }`}
-                    >
-
-                      {item.role === "assistant" ? (
-
-                        <div className="space-y-2 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:mb-1 [&_strong]:font-semibold">
-
-                          <ReactMarkdown
-                            disallowedElements={["img", "a"]}
-                            unwrapDisallowed
-                          >
-                            {item.text}
-                          </ReactMarkdown>
-
-                        </div>
-
-                      ) : (
-
-                        <p>{item.text}</p>
-
-                      )}
-
-                    </div>
-
-                  </div>
-                ))}
-
-                {/* AI Typing Indicator */}
-
-                {isLoading && (
-                  <div className="flex justify-start">
-
-                    <div className="flex items-center gap-1 rounded-2xl border bg-white px-4 py-3">
-
-                      <span className="h-2 w-2 animate-bounce rounded-full bg-orange-500" />
-
-                      <span className="h-2 w-2 animate-bounce rounded-full bg-orange-500 [animation-delay:150ms]" />
-
-                      <span className="h-2 w-2 animate-bounce rounded-full bg-orange-500 [animation-delay:300ms]" />
-
-                    </div>
-
-                  </div>
-                )}
-
-                <div ref={messagesEndRef} />
-
-              </div>
-
-              {/* Message Input */}
-
-              <div className="flex gap-2 border-t p-3">
-
-                <input
-                  type="text"
-                  aria-label="Your message"
-                  placeholder="Ask me anything..."
-                  value={message}
-                  maxLength={2000}
-                  onChange={(e) => setMessage(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") sendMessage();
-                  }}
-                  className="min-w-0 flex-1 rounded-xl border px-3 py-2 text-sm outline-none focus:border-orange-500"
-                />
-
-                <button
-                  aria-label="Send message"
-                  onClick={sendMessage}
-                  disabled={isLoading || !message.trim()}
-                  className="rounded-xl bg-orange-600 p-3 text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Send size={18} />
-                </button>
-
-              </div>
-
-            </div>
-          )}
-
-          {/* Voice Screen */}
-
-          {mode === "voice" && (
-            <div className="space-y-5 p-8 text-center">
-
-              <div className="mx-auto flex h-28 w-28 items-center justify-center rounded-full bg-orange-100 text-orange-600">
-                <Mic size={48} />
-              </div>
-
-              <h2 className="text-xl font-bold">
-                Talk to AIRA
-              </h2>
-
-              <p className="text-sm text-gray-500">
-                Speak in your preferred language.
-              </p>
-
-              <button
-                disabled
-                className="w-full cursor-not-allowed rounded-xl bg-orange-300 py-3 font-semibold text-white"
-              >
-                Start Voice Call
-              </button>
-
-              <p className="text-xs text-gray-400">
-                ElevenLabs integration coming next
-              </p>
-
-            </div>
-          )}
-
-          {/* Footer */}
-
-          <div className="border-t bg-gray-50 py-3 text-center text-xs text-gray-400">
-            Powered by AdventureOS
-          </div>
-
+    <div className="space-y-4 p-5">
+      <p className="text-sm leading-relaxed text-[#4f6460]">Enter the case reference from your conversation with AIRA.</p>
+      <form className="space-y-3" onSubmit={lookUp}>
+        <label htmlFor="aira-case-reference" className="block text-sm font-semibold">Case reference</label>
+        <input id="aira-case-reference" value={reference} onChange={event => setReference(event.target.value)}
+          className={inputStyle} placeholder="AR-…" maxLength={18} required />
+        <button type="submit" className={primary + " w-full"} disabled={busy || !reference.trim()}>
+          <Search size={17} aria-hidden="true" /> {busy ? "Checking…" : "Check status"}
+        </button>
+      </form>
+      {outcome?.error && <p role="alert" className="text-sm text-red-800">{outcome.error}</p>}
+      {outcome?.status && (
+        <div role="status" className="rounded-xl bg-[#e9f3ec] p-4 text-sm">
+          <strong className="block">{outcome.reference} · {outcome.status === "resolved" ? "Resolved" : "Awaiting operator review"}</strong>
+          {outcome.booking_reference && <p className="mt-1">Booking {outcome.booking_reference}</p>}
+          {[outcome.preferred_date, outcome.preferred_time].filter(Boolean).join(", ") &&
+            <p>{[outcome.preferred_date, outcome.preferred_time].filter(Boolean).join(", ")}</p>}
         </div>
       )}
+    </div>
+  );
+}
 
-      {/* Floating Mascot Button */}
+export default function AiraWidget({ embedded = false, ref }) {
+  const [isOpen, setOpen] = useState(false);
+  const [mode, setMode] = useState("home");
+  const [session, setSession] = useState(null);
+  const [access, setAccess] = useState("idle");
+  const [accessKey, setAccessKey] = useState("");
+  const [accessFeedback, setAccessFeedback] = useState("");
+  const [messages, setMessages] = useState([greeting]);
+  const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState("");
+  const [error, setError] = useState("");
+  const [caseReference, setCaseReference] = useState("");
+  const launcherRef = useRef(null);
+  const headingRef = useRef(null);
+  const inputRef = useRef(null);
+  const endRef = useRef(null);
+  const sending = useRef(false);
+
+  useEffect(() => {
+    if (embedded && window.parent !== window) {
+      window.parent.postMessage({ type: "aira:resize", open: isOpen }, "*");
+    }
+  }, [embedded, isOpen]);
+
+  const connect = useCallback(async (key = "") => {
+    setAccess("loading");
+    setAccessFeedback("");
+    try {
+      let active = await getSession(key);
+      let history;
+      if (active) {
+        history = await sessionFetch(active, "/history/" + active.id);
+        if (history.status === 401 || history.status === 404) {
+          forgetSession(active);
+          active = await getSession(key);
+          history = active ? await sessionFetch(active, "/history/" + active.id) : null;
+        }
+      }
+      if (!active) {
+        setAccess("gated");
+        if (key) setAccessFeedback("Enter a valid demo access key.");
+        return;
+      }
+      if (!history?.ok) throw new Error("Couldn’t load conversation");
+
+      const data = await history.json();
+      setMessages(data.messages.length ? data.messages : [greeting]);
+      setSession(active);
+      setAccessKey("");
+      setAccess("ready");
+    } catch {
+      setAccess("error");
+      setAccessFeedback("AIRA couldn’t connect. Try again.");
+    }
+  }, []);
+
+  const open = useCallback((nextMode, prompt = "") => {
+    setOpen(true);
+    setMode(nextMode);
+    if (prompt) setDraft(prompt);
+    if (nextMode !== "home" && access === "idle") connect();
+  }, [access, connect]);
+
+  useImperativeHandle(ref, () => ({ open }), [open]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const target = mode === "chat" && access === "ready" ? inputRef.current : headingRef.current;
+    target?.focus({ preventScroll: true });
+  }, [access, isOpen, mode]);
+
+  useEffect(() => {
+    if (isOpen && mode === "chat") endRef.current?.scrollIntoView({ block: "nearest" });
+  }, [isOpen, mode, messages, pending]);
+
+  function close() {
+    setOpen(false);
+    setMode("home");
+    launcherRef.current?.focus();
+  }
+
+  function onExpired(expired) {
+    forgetSession(expired);
+    setSession(null);
+    setMessages([greeting]);
+    connect();
+  }
+
+  function addTurn(text, reply) {
+    setMessages(previous => [...previous, { role: "user", text }, { role: "assistant", text: reply }]);
+  }
+
+  async function send(event) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!session || !text || sending.current) return;
+    sending.current = true;
+    setPending(text);
+    setDraft("");
+    setError("");
+    let sent = false;
+
+    try {
+      const response = await sessionFetch(session, "/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text }),
+        signal: AbortSignal.timeout(55000),
+      });
+      if (response.status === 401) { onExpired(session); return; }
+      if (!response.ok) {
+        setError(chatError(text, response.status === 429));
+        return;
+      }
+      const { reply } = await response.json();
+      if (typeof reply !== "string") throw new Error("Invalid reply");
+      addTurn(text, reply);
+      sent = true;
+    } catch {
+      setError(chatError(text, false));
+    } finally {
+      setPending("");
+      if (!sent) setDraft(current => current || text);
+      sending.current = false;
+    }
+  }
+
+  function track(reference = "") {
+    setCaseReference(reference);
+    open("track");
+  }
+
+  function startTalk() {
+    if (access === "ready") setMode("voice");
+  }
+
+  const title = { home: "How can I help?", chat: "AIRA chat", voice: "Talk to AIRA", track: "Track a request" }[mode];
+
+  return (
+    <div className="fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 sm:right-5"
+      onKeyDown={event => { if (event.key === "Escape" && isOpen) close(); }}>
+      {isOpen && (
+        <section id="aira-panel" aria-labelledby="aira-panel-title"
+          className="mb-3 flex max-h-[calc(100dvh-92px)] w-[min(390px,calc(100vw-32px))] flex-col overflow-hidden rounded-3xl border border-[#ceded5] bg-white shadow-[0_22px_70px_#102f2a35]">
+          <header className="flex items-center gap-2 bg-[#103d34] px-4 py-3 text-white">
+            {mode !== "home" && (
+              <button type="button" aria-label="Back to assistant menu" onClick={() => setMode("home")}
+                className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15"><ArrowLeft size={19} /></button>
+            )}
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#d5ebda] text-[#174b40]" aria-hidden="true"><Bot size={21} /></span>
+            <h2 id="aira-panel-title" tabIndex={-1} ref={headingRef} className="min-w-0 flex-1 text-base font-semibold">{title}</h2>
+            {mode === "chat" && access === "ready" && (
+              <button type="button" aria-label="Switch to voice" onClick={startTalk} disabled={Boolean(pending)}
+                className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15"><Headphones size={19} /></button>
+            )}
+            <button type="button" aria-label="Close assistant" onClick={close}
+              className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15"><X size={20} /></button>
+          </header>
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+            {mode === "home" && (
+              <div className="space-y-4 p-5">
+                <p className="text-sm leading-relaxed text-[#4f6460]">Ask about prices, sample slots, or a booking change.</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" className={primary} onClick={() => open("chat")}><MessageCircle size={18} /> Chat</button>
+                  <button type="button" className={secondary} onClick={() => open("voice")}><Headphones size={18} /> Talk</button>
+                </div>
+                <button type="button" className={secondary + " w-full"} onClick={() => track()}><CircleHelp size={17} /> Track a request</button>
+                <p className="flex items-center gap-2 text-xs text-[#4f6460]"><Languages size={16} aria-hidden="true" /> English · हिन्दी · Hinglish</p>
+              </div>
+            )}
+
+            {mode !== "home" && (access === "idle" || access === "loading") && (
+              <p role="status" className="flex items-center justify-center gap-2 p-8 text-sm text-[#4f6460]">
+                <LoaderCircle size={18} className="animate-spin" aria-hidden="true" /> Connecting to AIRA…
+              </p>
+            )}
+
+            {mode !== "home" && access === "gated" && (
+              <form className="space-y-3 p-5" onSubmit={event => { event.preventDefault(); connect(accessKey); }}>
+                <label htmlFor="aira-access-key" className="block text-sm font-semibold">Demo access key</label>
+                <input id="aira-access-key" type="password" required autoComplete="off" value={accessKey}
+                  onChange={event => setAccessKey(event.target.value)} className={inputStyle} />
+                {accessFeedback && <p role="alert" className="text-sm text-red-800">{accessFeedback}</p>}
+                <button className={primary + " w-full"} type="submit">Open demo</button>
+              </form>
+            )}
+
+            {mode !== "home" && access === "error" && (
+              <div className="space-y-3 p-5">
+                <p role="alert" className="text-sm text-red-800">{accessFeedback}</p>
+                <button type="button" className={secondary + " w-full"} onClick={() => connect(accessKey)}>Retry connection</button>
+              </div>
+            )}
+
+            {mode === "chat" && access === "ready" && (
+              <>
+                <div role="log" aria-label="Chat transcript" className="min-h-28 flex-1 space-y-3 overflow-y-auto bg-[#f5f8f3] p-4 [max-height:345px]">
+                  {[...messages, ...(pending ? [{ role: "user", text: pending }] : [])].map((item, index) => {
+                    const reference = item.role === "assistant" && item.text.match(casePattern)?.[0];
+                    return (
+                      <div key={index} className={item.role === "user" ? "flex justify-end" : "flex justify-start"}>
+                        <div className={"max-w-[91%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed " +
+                          (item.role === "user" ? "rounded-br-md bg-[#135246] text-white" : "rounded-bl-md border border-[#dce5dc] bg-white")}>
+                          {item.role === "user" ? <p>{item.text}</p> :
+                            <div className="space-y-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5">
+                              <ReactMarkdown disallowedElements={["img", "a"]} unwrapDisallowed>{item.text}</ReactMarkdown>
+                              {reference && <button type="button" className="font-semibold text-[#135246] underline underline-offset-2"
+                                onClick={() => track(reference)}>Check case status</button>}
+                            </div>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {pending && <p role="status" className="text-xs text-[#4f6460]">AIRA is replying…</p>}
+                  <div ref={endRef} />
+                </div>
+                {messages.length <= 1 && !pending && (
+                  <div className="flex flex-wrap gap-1.5 border-t border-[#e8eee8] px-3 pt-3" aria-label="Example prompts">
+                    {samplePrompts.map(([label, prompt]) => (
+                      <button key={label} type="button" className="rounded-full border border-[#dce5dc] px-2.5 py-1 text-xs font-medium text-[#174b40] hover:bg-[#edf6ef]"
+                        onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}>{label}</button>
+                    ))}
+                  </div>
+                )}
+                {error && <p role="alert" className="px-4 pt-2 text-xs text-red-800">{error}</p>}
+                <form className="flex items-center gap-2 p-3" onSubmit={send}>
+                  <input ref={inputRef} className={inputStyle} aria-label="Your message" placeholder="Ask about an adventure…" value={draft}
+                    onChange={event => setDraft(event.target.value)} maxLength={2000} />
+                  <button type="submit" aria-label="Send message" className={primary + " shrink-0 !px-3"} disabled={Boolean(pending) || !draft.trim()}><Send size={18} /></button>
+                </form>
+              </>
+            )}
+
+            {mode === "voice" && access === "ready" && (
+              <Suspense fallback={<p role="status" className="p-5 text-sm">Loading voice…</p>}>
+                <AiraVoice session={session} onExpired={onExpired} onOpenChat={() => setMode("chat")} onTurn={addTurn} />
+              </Suspense>
+            )}
+
+            {mode === "track" && access === "ready" && <CaseStatus key={caseReference} session={session} initialReference={caseReference} onExpired={onExpired} />}
+          </div>
+        </section>
+      )}
 
       <div className="flex justify-end">
-
-        <button
-          aria-label={isOpen ? "Close AIRA" : "Open AIRA"}
-          onClick={() => setIsOpen(!isOpen)}
-          className="flex h-16 w-16 items-center justify-center rounded-full bg-orange-600 text-white shadow-xl transition duration-300 hover:scale-110 hover:bg-orange-700"
-        >
-          {isOpen ? <X size={30} /> : <Bot size={34} />}
+        <button ref={launcherRef} type="button" aria-label={isOpen ? "Close AIRA" : "Open AIRA"}
+          aria-controls={isOpen ? "aira-panel" : undefined} aria-expanded={isOpen} onClick={() => isOpen ? close() : setOpen(true)}
+          className="grid size-14 place-items-center rounded-2xl border border-white/50 bg-[#135246] text-white shadow-[0_10px_25px_#102f2a42] hover:bg-[#0b3f35]">
+          {isOpen ? <X size={24} aria-hidden="true" /> : <Bot size={26} aria-hidden="true" />}
         </button>
-
       </div>
-
     </div>
   );
 }

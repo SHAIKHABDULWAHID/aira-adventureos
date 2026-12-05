@@ -1,0 +1,349 @@
+
+import sqlite3
+
+import secrets
+
+from pathlib import Path
+
+from decision_engine import case_reply
+from datetime import datetime, timezone
+
+
+# Database location
+
+DB_PATH = Path(__file__).resolve().parent / "adventureos.db"
+
+
+# Connect to the database
+
+def get_connection():
+
+    connection = sqlite3.connect(
+        DB_PATH,
+        timeout=10
+    )
+
+    connection.row_factory = sqlite3.Row
+
+    return connection
+
+
+# Create the database table
+
+def initialize_database():
+
+    connection = get_connection()
+
+    try:
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                customer_message TEXT NOT NULL,
+                assistant_reply TEXT NOT NULL,
+                decision_status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_session
+            ON conversations(session_id, id)
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS enquiry_details (
+                conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id),
+                intent TEXT NOT NULL,
+                language TEXT NOT NULL,
+                activity TEXT,
+                group_size INTEGER,
+                preferred_date TEXT,
+                preferred_time TEXT
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS enquiry_resolutions (
+                conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id),
+                note TEXT NOT NULL,
+                resolved_at TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS session_access (
+                session_id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS enquiry_cases (
+                reference TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                booking_reference TEXT,
+                preferred_date TEXT,
+                preferred_time TEXT,
+                first_turn_id INTEGER UNIQUE REFERENCES conversations(id),
+                latest_turn_id INTEGER UNIQUE REFERENCES conversations(id)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_cases_session ON enquiry_cases(session_id, intent)
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS case_turns (
+                conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id),
+                case_reference TEXT NOT NULL REFERENCES enquiry_cases(reference)
+            )
+        """)
+        connection.commit()
+
+    finally:
+
+        connection.close()
+
+
+# Save a completed conversation turn
+
+def save_conversation(
+    session_id,
+    customer_message,
+    assistant_reply,
+    decision_status,
+    details=None
+):
+
+    connection = get_connection()
+
+    try:
+
+        case = None
+        if decision_status == "human_review" and details and details["intent"] in ("cancellation", "rescheduling"):
+            connection.execute("BEGIN IMMEDIATE")
+            case = _open_or_update_case(connection, session_id, details)
+            assistant_reply = case_reply(case, details["language"])
+
+        row = connection.execute("""
+            INSERT INTO conversations (
+                session_id,
+                customer_message,
+                assistant_reply,
+                decision_status,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            session_id,
+            customer_message,
+            assistant_reply,
+            decision_status,
+            datetime.now(timezone.utc).isoformat()
+        ))
+
+        if details:
+            connection.execute("""
+                INSERT INTO enquiry_details VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                row.lastrowid, details["intent"], details["language"],
+                details.get("activity_id"), details.get("group_size"),
+                details.get("preferred_date"), details.get("preferred_time"),
+            ))
+        if case:
+            connection.execute("INSERT INTO case_turns VALUES (?, ?)", (row.lastrowid, case["reference"]))
+            connection.execute("""
+                UPDATE enquiry_cases
+                SET first_turn_id = COALESCE(first_turn_id, ?), latest_turn_id = ?
+                WHERE reference = ?
+            """, (row.lastrowid, row.lastrowid, case["reference"]))
+        connection.commit()
+        return assistant_reply
+
+    finally:
+
+        connection.close()
+
+
+def _open_or_update_case(connection, session_id, details):
+    booking = (details.get("booking_reference") or "").strip().upper() or None
+    preferred_date = details.get("preferred_date")
+    preferred_time = details.get("preferred_time")
+    intent = details["intent"]
+    candidates = connection.execute("""
+        SELECT e.* FROM enquiry_cases e
+        LEFT JOIN enquiry_resolutions r ON r.conversation_id = e.first_turn_id
+        WHERE e.session_id = ? AND e.intent = ? AND r.conversation_id IS NULL
+        ORDER BY e.latest_turn_id DESC
+    """, (session_id, intent)).fetchall()
+    exact = next((row for row in candidates if booking and row["booking_reference"] == booking), None)
+    incomplete = [row for row in candidates if not row["booking_reference"]]
+    case = exact or (candidates[0] if not booking and len(candidates) == 1 else None)
+    if not case and booking and len(incomplete) == 1:
+        case = incomplete[0]
+
+    if case:
+        reference = case["reference"]
+        connection.execute("""
+            UPDATE enquiry_cases
+            SET booking_reference = COALESCE(?, booking_reference),
+                preferred_date = COALESCE(?, preferred_date),
+                preferred_time = COALESCE(?, preferred_time)
+            WHERE reference = ?
+        """, (booking, preferred_date, preferred_time, reference))
+    else:
+        reference = "AR-" + secrets.token_hex(6).upper()
+        connection.execute("""
+            INSERT INTO enquiry_cases (reference, session_id, intent, booking_reference,
+                                       preferred_date, preferred_time)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (reference, session_id, intent, booking, preferred_date, preferred_time))
+
+    return dict(connection.execute(
+        "SELECT * FROM enquiry_cases WHERE reference = ?", (reference,),
+    ).fetchone())
+
+
+def get_case_status(session_id, reference):
+    connection = get_connection()
+    try:
+        row = connection.execute("""
+            SELECT e.reference, e.intent, e.booking_reference, e.preferred_date, e.preferred_time,
+                CASE WHEN r.resolved_at IS NULL THEN 'pending' ELSE 'resolved' END AS status,
+                r.resolved_at
+            FROM enquiry_cases e
+            LEFT JOIN enquiry_resolutions r ON r.conversation_id = e.first_turn_id
+            WHERE e.session_id = ? AND e.reference = ?
+        """, (session_id, reference)).fetchone()
+        return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+# Retrieve previous customer conversations
+
+def get_conversation_history(session_id, limit=6):
+
+    connection = get_connection()
+
+    try:
+
+        rows = connection.execute("""
+            SELECT customer_message, assistant_reply
+            FROM conversations
+            WHERE session_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+        """, (
+            session_id,
+            limit
+        )).fetchall()
+
+        history = []
+
+        for row in reversed(rows):
+
+            history.append({
+                "role": "user",
+                "text": row["customer_message"]
+            })
+
+            history.append({
+                "role": "assistant",
+                "text": row["assistant_reply"]
+            })
+
+        return history
+
+    finally:
+
+        connection.close()
+def get_all_enquiries():
+
+    connection = get_connection()
+
+    try:
+
+        rows = connection.execute("""
+            SELECT
+                COALESCE(e.first_turn_id, c.id) AS id, c.session_id, c.customer_message,
+                c.assistant_reply, c.decision_status, c.created_at,
+                e.reference AS case_reference, e.booking_reference,
+                d.intent, d.language, d.activity, d.group_size,
+                COALESCE(e.preferred_date, d.preferred_date) AS preferred_date,
+                COALESCE(e.preferred_time, d.preferred_time) AS preferred_time,
+                r.note AS resolution_note, r.resolved_at
+            FROM conversations AS c
+            LEFT JOIN enquiry_details AS d ON d.conversation_id = c.id
+            LEFT JOIN case_turns AS t ON t.conversation_id = c.id
+            LEFT JOIN enquiry_cases AS e ON e.reference = t.case_reference
+            LEFT JOIN enquiry_resolutions AS r ON r.conversation_id = COALESCE(e.first_turn_id, c.id)
+            WHERE e.reference IS NULL OR e.latest_turn_id = c.id
+            ORDER BY c.id DESC
+            LIMIT 200
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+
+        connection.close()
+
+
+def get_dashboard_summary():
+
+    connection = get_connection()
+
+    try:
+
+        row = connection.execute("""
+            SELECT
+
+                COUNT(*) AS total_enquiries,
+
+                COUNT(DISTINCT c.session_id)
+                    AS total_customers,
+
+                COUNT(
+                    CASE WHEN decision_status = 'quoted'
+                    THEN 1 END
+                ) AS quotes,
+
+                COUNT(
+                    CASE WHEN decision_status = 'human_review' AND r.conversation_id IS NULL
+                    THEN 1 END
+                ) AS review_enquiries,
+
+                COUNT(
+                    CASE WHEN decision_status = 'rejected'
+                    THEN 1 END
+                ) AS rejected_requests
+
+            FROM conversations AS c
+            LEFT JOIN case_turns AS t ON t.conversation_id = c.id
+            LEFT JOIN enquiry_cases AS e ON e.reference = t.case_reference
+            LEFT JOIN enquiry_resolutions AS r ON r.conversation_id = COALESCE(e.first_turn_id, c.id)
+            WHERE e.reference IS NULL OR e.latest_turn_id = c.id
+        """).fetchone()
+
+        return dict(row)
+
+    finally:
+
+        connection.close()
+
+
+def resolve_enquiry(conversation_id, note):
+    connection = get_connection()
+    try:
+        result = connection.execute("""
+            INSERT INTO enquiry_resolutions (conversation_id, note, resolved_at)
+            SELECT id, ?, ? FROM conversations
+            WHERE id = ? AND decision_status = 'human_review'
+                AND (NOT EXISTS (SELECT 1 FROM case_turns WHERE conversation_id = conversations.id)
+                     OR EXISTS (SELECT 1 FROM enquiry_cases WHERE first_turn_id = conversations.id))
+            ON CONFLICT(conversation_id) DO NOTHING
+        """, (note, datetime.now(timezone.utc).isoformat(), conversation_id))
+        connection.commit()
+        return result.rowcount == 1
+    finally:
+        connection.close()
