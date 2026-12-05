@@ -36,9 +36,13 @@ def client_address(request):
     return request.client.host if request.client else "unknown"
 
 
+def public_demo():
+    return os.getenv("AIRA_PUBLIC_DEMO", "").strip().lower() == "true"
+
+
 def access_key(request):
     key = os.getenv("AIRA_DEMO_ACCESS_KEY", "").strip()
-    if not key and request.url.hostname not in LOCAL_HOSTS:
+    if not key and not public_demo() and request.url.hostname not in LOCAL_HOSTS:
         raise HTTPException(503, "This preview requires a configured demo access key.")
     return key
 
@@ -46,11 +50,13 @@ def access_key(request):
 def issue_session(request, demo_key, legacy_session_id):
     key = access_key(request)
     limit_requests("session", client_address(request), 20)
-    if key and not secrets.compare_digest(key.encode(), (demo_key or "").encode()):
+    if not public_demo() and key and not secrets.compare_digest(key.encode(), (demo_key or "").encode()):
         raise HTTPException(401, "Enter a valid demo access key.")
 
     # Only the localhost demo can claim its previous browser-generated UUID.
-    session_id = str(uuid4()) if key or not legacy_session_id else str(legacy_session_id)
+    restore_local = (legacy_session_id and not public_demo() and not key
+                     and request.url.hostname in LOCAL_HOSTS)
+    session_id = str(legacy_session_id if restore_local else uuid4())
     token = secrets.token_urlsafe(32)
     connection = get_connection()
     try:

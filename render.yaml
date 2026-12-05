@@ -31,5 +31,7 @@ services:
         sync: false
       - key: OPERATOR_DEMO_KEY
         generateValue: true
+      - key: AIRA_PUBLIC_DEMO
+        value: "true"
       - key: AIRA_DEMO_ACCESS_KEY
         generateValue: true

@@ -17,6 +17,7 @@ class EnquiryFlowTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "GEMINI_API_KEY": "fixture-key",
             "AIRA_DEMO_ACCESS_KEY": "",
+            "AIRA_PUBLIC_DEMO": "false",
             "OPERATOR_DEMO_KEY": "review-key",
             "ELEVENLABS_API_KEY": "sk_fixture",
             "ELEVENLABS_AGENT_ID": "agent_fixture",
@@ -75,6 +76,16 @@ class EnquiryFlowTest(unittest.TestCase):
                     self.assertEqual(self.client.get("/voice/token", headers=visitor).status_code, 200)
                 self.assertEqual(self.client.get("/voice/token", headers=visitor).status_code, 429)
                 self.assertEqual(upstream.call_count, 6)
+
+    def test_public_demo_sessions(self):
+        with patch.dict(os.environ, {"AIRA_DEMO_ACCESS_KEY": "existing-key"}):
+            existing_id, existing = self.new_session({"X-Demo-Key": "existing-key"})
+            with patch.dict(os.environ, {"AIRA_PUBLIC_DEMO": "true"}):
+                fresh_id, fresh = self.new_session(json={"legacy_session_id": existing_id})
+                self.assertNotEqual(existing_id, fresh_id)
+                self.assertEqual(self.client.get(f"/history/{existing_id}", headers=existing).status_code, 200)
+                self.assertEqual(self.client.get(f"/history/{existing_id}", headers=fresh).status_code, 404)
+                self.assertNotEqual(self.client.get("/operator/summary").status_code, 200)
 
     def test_restores_legacy_local_history_once(self):
         from uuid import uuid4
