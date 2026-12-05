@@ -8,7 +8,8 @@ from functools import lru_cache
 from typing import Literal
 
 from dotenv import load_dotenv
-from demo_intent import parse_demo_enquiry
+from date_preferences import ALIASES, WEEKDAYS, WEEKDAY_PATTERN, date_phrase, time_phrase
+from demo_intent import ACTIVITIES, NUMBERS, parse_demo_enquiry
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -20,6 +21,7 @@ def get_client():
     return genai.Client(
         api_key=os.getenv("GEMINI_API_KEY"),
         http_options=types.HttpOptions(
+            base_url=os.getenv("AIRA_CHAT_MODEL_URL"),
             timeout=15000,
             retry_options=types.HttpRetryOptions(
                 attempts=3,
@@ -46,6 +48,8 @@ class CustomerIntent(BaseModel):
         "greeting",
         "price",
         "availability",
+        "date_recommendation",
+        "time_recommendation",
         "safety",
         "booking",
         "cancellation",
@@ -77,6 +81,10 @@ class CustomerIntent(BaseModel):
     preferred_date: str | None = None
 
     preferred_time: str | None = None
+
+    avoid_crowds: bool | None = None
+
+    excluded_weekdays: list[Literal[0, 1, 2, 3, 4, 5, 6]] = Field(default_factory=list)
 
     language: Literal[
         "english",
@@ -159,9 +167,219 @@ RULES:
 25. Interpret references such as "that activity" from the current topic.
     Never transfer a booking reference across unrelated enquiries.
 
+26. Classify the latest explicit request independently of prior intents.
+    Use date_recommendation for a recommended calendar day/date, including "best day this month".
+    Use time_recommendation for the best hour or time of day, even if a date is specified.
+    Use availability for checking seats or slots on a particular date or period.
+    Use price only when the customer is asking about cost. Remembered group size is context.
+27. Keep relative date phrases such as today, tomorrow, this weekend, next weekend,
+    this month and next month as written. Do not convert them to calendar dates.
+    Preserve exact dates, including any year the customer supplied.
+28. Carry forward the current activity, party and date scope for a clear follow-up.
+    Do not copy an old date/time preference into a new, independent period request.
+
+29. Treat "Sundays are busy", "Sunday holiday rush", "रविवार को भीड़ होगी",
+    or "Sunday ko rush hota hai" as a request for a quieter date. Set avoid_crowds
+    and exclude the weekday the customer wants to avoid (Monday=0, Sunday=6).
+    Do not put that day in preferred_date. Preserve any requested date range.
+    For a quiet date without named exclusions, set avoid_crowds only.
+    When the customer says crowds no longer matter, set avoid_crowds to false.
+
 Return only structured information matching
 the supplied response schema.
 """
+
+
+DATE_REQUEST = re.compile(
+    r"\b(?:best|ideal|recommended|suggest(?: me)? (?:a|the)) (?:day|date)\b|"
+    r"\b(?:which|what) (?:day|date)\b|"
+    r"\b(?:kaun\s?sa|kaunsi|konsa|konsi|kis|best) (?:din|tareekh|tarikh)\b|"
+    r"(?:कौन[ -]?सा|कौन[ -]?सी|किस|सबसे अच्छा|सबसे अच्छी|बेहतर) (?:दिन|तारीख|तारीख़)|"
+    r"(?:दिन|तारीख) (?:बताइए|सुझाइए)|\b(?:din|tareekh|tarikh) (?:batao|batayein|suggest karo)\b"
+)
+TIME_REQUEST = re.compile(
+    r"\b(?:best|ideal|recommended|which|what|kaunsa|konsa|kis) (?:time|hour|samay)\b|"
+    r"\b(?:samay|time) (?:best|sahi)\b|(?:कौन[ -]?सा|किस|सबसे अच्छा|सही) (?:समय|वक्त)"
+)
+PRICE_REQUEST = re.compile(
+    r"\b(?:price|pricing|cost|rate|charges?|how much|kitne ka|kitna kharcha|daam)\b|कीमत|क़ीमत|दाम|किराया|खर्च"
+)
+AVAILABILITY_REQUEST = re.compile(
+    r"\b(?:available|availability|slots?|seats?|can we go|can i go|khali|khaali)\b|"
+    r"उपलब्ध|खाली|स्लॉट|सीट|हो पाएगी|हो सकती"
+)
+SENSITIVE = re.compile(
+    r"\b(?:safety|safe|age|weight|years?[ -]old|kg|pregnan\w*|medical|asthma|injur\w*|"
+    r"medication|surgery|heart|condition|epilepsy|diabetes|blood pressure|dizz\w*|\w+ pain|"
+    r"fracture|allerg\w*|seizure\w*|river level|weather|forecast|cancel\w*|reschedul\w*|"
+    r"(?:change|move|shift) (?:my |our |the )?booking|"
+    r"ubah|bimari|umar|wazan|surakshit|dawai|dard)\b|"
+    r"सुरक्ष|उम्र|आयु|वजन|वज़न|गर्भ|बीमार|चोट|दवा|दर्द|मौसम|रद्द|बुकिंग बदल"
+)
+CROWD_REQUEST = re.compile(
+    r"\b(?:crowds?|crowd(?:ed|ing)|rush|quieter|quietest|quiet (?:day|date|time)|less busy|least busy|how busy|busy on|"
+    r"(?:be|is|are|gets?) (?:too )?busy|bheed|bhid|bheer)\b|भीड़|भीड़|कम भीड़|रश|शांत (?:दिन|समय)"
+)
+AVOID_DAYS = re.compile(
+    r"\b(?:avoid|skip|except|excluding|apart from|other than|no)\s+"
+    r"(?:on\s+)?(?:" + "|".join(WEEKDAYS) + r")(?:s)?(?!\w)|"
+    r"छोड़कर|के अलावा|को छोड़|ke alawa|chhodkar"
+)
+WEEKEND_MENTION = re.compile(r"\bweekends?\b|सप्ताहांत|वीकेंड")
+CROWD_RESET = re.compile(
+    r"\b(?:crowds? (?:are|is) fine|crowds? (?:don[’']t|do not) matter|"
+    r"(?:don[’']t|do not) mind (?:the )?(?:crowds?|rush)|any day is fine)\b|"
+    r"भीड़ से फर्क नहीं|bheed se far[aq]k nahi"
+)
+CALENDAR_INTENTS = {"date_recommendation", "time_recommendation", "availability"}
+PROTECTED_INTENTS = {"safety", "cancellation", "rescheduling", "human_support", "booking"}
+
+
+def detect_language(message):
+    if re.search(r"[\u0900-\u097f]", message):
+        return "hindi"
+    if re.search(r"\b(kitna|kitne|kitni|chahiye|kya|karo|karna|hum|hai|hain|mein|"
+                 r"kaunsa|konsa|kaunsi|konsi|din|tareekh|tarikh|aaj|kal|mahine|agle|subah|batao|bheed|bhid|hota|hogi)\b",
+                 message, re.IGNORECASE):
+        return "hinglish"
+    return "english"
+
+
+def crowd_request(text):
+    """Return the customer's explicit crowd preference and named days to avoid."""
+    if CROWD_RESET.search(text):
+        return False, []
+    crowded = bool(CROWD_REQUEST.search(text))
+    excluded = bool(AVOID_DAYS.search(text) or re.search(
+        r"\b(?:avoid|skip|except|excluding|no|apart from|other than) weekends?\b|"
+        r"(?:वीकेंड|सप्ताहांत) (?:छोड़कर|के अलावा)", text,
+    ))
+    weekdays_only = re.search(r"\b(?:weekdays? only|only weekdays?)\b", text)
+    if not (crowded or excluded or weekdays_only):
+        return None, []
+    # A request for the quietest departure on a named day still targets that day.
+    timed_question = TIME_REQUEST.search(text) or re.search(r"\b(?:quietest|least busy) (?:time|slot)\b", text)
+    asks_for_quiet = re.search(r"\b(?:quiet\w*|less busy|least busy|fewer crowds|less crowded|less rush)\b|कम भीड़|शांत", text)
+    names_busy_day = crowded and not (timed_question or asks_for_quiet)
+    named = {WEEKDAYS[match[1]] for match in WEEKDAY_PATTERN.finditer(text)} if excluded or names_busy_day else set()
+    # Weekend can be the requested window ("this weekend"). Exclude it only
+    # when the customer describes weekends as busy or explicitly avoids them.
+    if weekdays_only or WEEKEND_MENTION.search(text) and (excluded or names_busy_day and re.search(
+        r"\bweekends\b|(?:weekend|वीकेंड|सप्ताहांत) (?:is|are|gets?|ko|पर|को) "
+        r"(?:too |bahut |बहुत )?(?:busy|crowded|bheed|भीड़)", text,
+    )):
+        named.update((5, 6))
+    return crowded or bool(weekdays_only), sorted(named)
+
+
+def broad_date(phrase):
+    return ALIASES.get(phrase) in ("this month", "next month", "this weekend", "next weekend")
+
+
+def scheduling_details(message, history, model=None):
+    text = " ".join(message.casefold().strip(" .?!।").split())
+    avoid_crowds, excluded_days = crowd_request(text)
+    explicit_crowd_preference = avoid_crowds is not None
+    preferred_date, preferred_time = date_phrase(text, excluded_days), time_phrase(text)
+    explicit_activity = next((value for name, value in ACTIVITIES.items()
+                              if re.search(rf"(?<!\w){name}(?!\w)", text)), None)
+    prior = {}
+    for turn in reversed(history or []):
+        if turn.get("role") == "user":
+            details = turn.get("details") or parse_demo_enquiry(turn["text"], [])
+            if details and (details.get("activity_id") or details.get("intent") in CALENDAR_INTENTS):
+                prior = details
+                break
+
+    match = re.search(rf"(?<!\w)(\d{{1,3}}|{'|'.join(NUMBERS)}|छह|छः)\s*"
+                      r"(?:people|persons|rafters|guests|of us|log(?:on)?|लोग(?:ों)?|जन)(?!\w)", text)
+    count = None
+    if match:
+        token = match[1]
+        count = int(token) if token.isdecimal() else NUMBERS.get(token, 6)
+    if not match and prior.get("intent") in CALENDAR_INTENTS:
+        correction = re.fullmatch(
+            rf"(?:(?:actually,?|make that|we are|there are|hum|अब)\s+)?"
+            rf"(\d{{1,3}}|{'|'.join(NUMBERS)})(?:\s+(?:now|hain|हैं))?", text,
+        )
+        if correction:
+            token = correction[1]
+            count = int(token) if token.isdecimal() else NUMBERS[token]
+
+    if DATE_REQUEST.search(text):
+        intent = "date_recommendation"
+    elif TIME_REQUEST.search(text) or (avoid_crowds and re.search(r"\b(?:quietest|least busy) (?:time|slot)\b", text)):
+        intent = "time_recommendation"
+    elif PRICE_REQUEST.search(text):
+        intent = "price"
+    elif explicit_crowd_preference or (model and model.get("avoid_crowds")):
+        intent = "date_recommendation"
+    elif AVAILABILITY_REQUEST.search(text):
+        intent = "availability"
+    elif prior.get("intent") in CALENDAR_INTENTS and (
+        count or preferred_date or preferred_time or
+        (explicit_activity and re.fullmatch(rf"(?:what about |and |aur )?(?:{'|'.join(ACTIVITIES)})", text))
+    ):
+        intent = prior["intent"]
+        # A specific-date follow-up asks to check that date.
+        if preferred_date and ALIASES.get(preferred_date) not in (
+            "this month", "next month", "this weekend", "next weekend",
+        ):
+            intent = "availability"
+    elif preferred_date and (explicit_activity or prior.get("activity_id")):
+        intent = "booking" if re.search(r"\b(?:book|reserve)\b|बुक कर", text) else "availability"
+    elif model and model["intent"] in (CALENDAR_INTENTS | {"price"}):
+        intent = model["intent"]
+    else:
+        return None
+
+    model = model or {}
+    activity = explicit_activity or model.get("activity_id") or prior.get("activity_id")
+    same_activity = prior.get("activity_id") in (None, activity)
+    follow_up = same_activity and prior.get("intent") in CALENDAR_INTENTS and not explicit_activity
+    carry_scope = follow_up and (count or preferred_time or intent == "time_recommendation"
+                                 or AVAILABILITY_REQUEST.search(text))
+    if explicit_crowd_preference:
+        if same_activity and (avoid_crowds or excluded_days):
+            excluded_days = sorted(set(excluded_days) | set(prior.get("excluded_weekdays", ())))
+            avoid_crowds = avoid_crowds or bool(prior.get("avoid_crowds"))
+    elif same_activity and prior.get("avoid_crowds") is not None:
+        avoid_crowds = prior["avoid_crowds"]
+        excluded_days = prior.get("excluded_weekdays", [])
+    elif model.get("avoid_crowds") is not None:
+        avoid_crowds = model["avoid_crowds"]
+        excluded_days = model.get("excluded_weekdays", [])
+    if intent in (CALENDAR_INTENTS | {"booking"}):
+        if not preferred_date and explicit_crowd_preference:
+            # A day mentioned as busy is not a requested date. Retain the
+            # previous search window when the customer is refining it.
+            if same_activity and broad_date(prior.get("preferred_date")):
+                preferred_date = prior["preferred_date"]
+        elif not preferred_date:
+            preferred_date = prior.get("preferred_date") if carry_scope else model.get("preferred_date")
+            if DATE_REQUEST.search(text) and not carry_scope:
+                preferred_date = None
+        if not preferred_time and carry_scope and not DATE_REQUEST.search(text):
+            preferred_time = prior.get("preferred_time")
+        if not preferred_time and not preferred_date and not explicit_crowd_preference:
+            preferred_time = model.get("preferred_time")
+    else:
+        preferred_date = preferred_date or model.get("preferred_date")
+        preferred_time = preferred_time or model.get("preferred_time")
+    language = detect_language(message)
+    if language == "english":
+        if model.get("language"):
+            language = model["language"]
+        elif follow_up and (text == preferred_date or text == preferred_time or text.isdecimal()):
+            language = prior.get("language") or language
+    return {
+        **model,
+        "intent": intent, "activity_id": activity, "language": language,
+        "preferred_date": preferred_date, "preferred_time": preferred_time,
+        "avoid_crowds": avoid_crowds, "excluded_weekdays": excluded_days,
+        "group_size": count or (model.get("group_size") if same_activity else None)
+        or (prior.get("group_size") if same_activity else None),
+    }
 
 
 def extract_intent(message, history=None):
@@ -202,9 +420,17 @@ def extract_intent(message, history=None):
         if not response.text:
             raise ValueError("Empty intent response")
 
-        return CustomerIntent.model_validate_json(
-            response.text
-        ).model_dump()
+        data = CustomerIntent.model_validate_json(response.text).model_dump()
+        explicitly_about_crowds = crowd_request(message.casefold())[0] is not None
+        if (data["intent"] not in PROTECTED_INTENTS and not data["medical_question"]
+                and not SENSITIVE.search(message.casefold())
+                and (not data["requires_human"] or (explicitly_about_crowds and data["intent"] == "unknown"))):
+            details = scheduling_details(message, history, data)
+            if details:
+                if explicitly_about_crowds and details["intent"] in CALENDAR_INTENTS:
+                    details["requires_human"] = False
+                return CustomerIntent(**details).model_dump()
+        return data
 
     except Exception:
 
@@ -214,10 +440,10 @@ def extract_intent(message, history=None):
         if demo:
             return CustomerIntent(**demo).model_dump()
 
-        language = "english"
-        if re.search(r"[\u0900-\u097f]", message):
-            language = "hindi"
-        elif re.search(r"\b(kitna|kitne|kitni|chahiye|kya|karo|karna|hum|hai|hain|mein)\b",
-                       message, re.IGNORECASE):
-            language = "hinglish"
-        return CustomerIntent(intent="unknown", requires_human=True, language=language).model_dump()
+        if not SENSITIVE.search(message.casefold()):
+            details = scheduling_details(message, history)
+            if details:
+                return CustomerIntent(**details).model_dump()
+
+        return CustomerIntent(intent="unknown", requires_human=True,
+                              language=detect_language(message)).model_dump()

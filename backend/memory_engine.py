@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 
@@ -71,7 +72,8 @@ def initialize_database():
                 activity TEXT,
                 group_size INTEGER,
                 preferred_date TEXT,
-                preferred_time TEXT
+                preferred_time TEXT,
+                crowd_preferences TEXT
             )
         """)
         connection.execute("""
@@ -121,8 +123,12 @@ def initialize_database():
         """)
         if isinstance(connection, PostgresConnection):
             connection.execute("ALTER TABLE case_callbacks ADD COLUMN IF NOT EXISTS customer_name TEXT")
-        elif "customer_name" not in {row["name"] for row in connection.execute("PRAGMA table_info(case_callbacks)")}:
-            connection.execute("ALTER TABLE case_callbacks ADD COLUMN customer_name TEXT")
+            connection.execute("ALTER TABLE enquiry_details ADD COLUMN IF NOT EXISTS crowd_preferences TEXT")
+        else:
+            if "customer_name" not in {row["name"] for row in connection.execute("PRAGMA table_info(case_callbacks)")}:
+                connection.execute("ALTER TABLE case_callbacks ADD COLUMN customer_name TEXT")
+            if "crowd_preferences" not in {row["name"] for row in connection.execute("PRAGMA table_info(enquiry_details)")}:
+                connection.execute("ALTER TABLE enquiry_details ADD COLUMN crowd_preferences TEXT")
         connection.commit()
 
     finally:
@@ -180,11 +186,15 @@ def save_conversation(
         turn_id = turn.fetchone()["id"]
         if details:
             connection.execute("""
-                INSERT INTO enquiry_details VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO enquiry_details (conversation_id, intent, language, activity, group_size,
+                                             preferred_date, preferred_time, crowd_preferences)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 turn_id, details["intent"], details["language"],
                 details.get("activity_id"), details.get("group_size"),
                 details.get("preferred_date"), details.get("preferred_time"),
+                json.dumps({"avoid_crowds": details.get("avoid_crowds"),
+                            "excluded_weekdays": details.get("excluded_weekdays", [])}),
             ))
         if case:
             connection.execute("""
@@ -263,17 +273,20 @@ def get_case_status(session_id, reference):
 
 # Retrieve previous customer conversations
 
-def get_conversation_history(session_id, limit=6):
+def get_conversation_history(session_id, limit=6, *, include_details=False):
 
     connection = get_connection()
 
     try:
 
         rows = connection.execute("""
-            SELECT customer_message, assistant_reply
-            FROM conversations
-            WHERE session_id = ?
-            ORDER BY id DESC
+            SELECT c.customer_message, c.assistant_reply, d.intent, d.language,
+                   d.activity AS activity_id, d.group_size, d.preferred_date, d.preferred_time,
+                   d.crowd_preferences
+            FROM conversations c
+            LEFT JOIN enquiry_details d ON d.conversation_id = c.id
+            WHERE c.session_id = ?
+            ORDER BY c.id DESC
             LIMIT ?
         """, (
             session_id,
@@ -288,6 +301,13 @@ def get_conversation_history(session_id, limit=6):
                 "role": "user",
                 "text": row["customer_message"]
             })
+            if include_details and row["intent"]:
+                history[-1]["details"] = {
+                    key: row[key] for key in ("intent", "language", "activity_id", "group_size",
+                                              "preferred_date", "preferred_time")
+                }
+                if row["crowd_preferences"]:
+                    history[-1]["details"].update(json.loads(row["crowd_preferences"]))
 
             history.append({
                 "role": "assistant",
