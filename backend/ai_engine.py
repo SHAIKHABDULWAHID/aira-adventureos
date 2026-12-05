@@ -1,20 +1,32 @@
 from intent_engine import extract_intent
 from decision_engine import make_decision
 
+from memory_engine import (
+    save_conversation,
+    get_conversation_history
+)
 
-def generate_reply(message, history=None):
 
-    # Step 1: Understand the customer's request
+def generate_reply(message, history=None, session_id=None):
+
+    if session_id:
+        history = get_conversation_history(session_id)
 
     intent_data = extract_intent(
         message,
         history
     )
 
-    # Step 2: Enforce operator business rules
-
     decision = make_decision(intent_data)
 
-    # Step 3: Return the validated response
+    if session_id:
+
+        return save_conversation(
+            session_id=session_id,
+            customer_message=message,
+            assistant_reply=decision["reply"],
+            decision_status=decision["status"],
+            details=intent_data
+        )
 
     return decision["reply"]
