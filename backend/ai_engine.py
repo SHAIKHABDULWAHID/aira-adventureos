@@ -10,7 +10,7 @@ from memory_engine import (
 def generate_reply(message, history=None, session_id=None):
 
     if session_id:
-        history = get_conversation_history(session_id)
+        history = get_conversation_history(session_id, include_details=True)
 
     intent_data = extract_intent(
         message,

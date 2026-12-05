@@ -1,7 +1,12 @@
+from datetime import timedelta
+
+from date_preferences import HINDI_DAYS, HINDI_MONTHS, date_window, local_now
 from operator_data import OPERATOR_DATA
 from validation_engine import (
+    busier_period,
     calculate_price,
     check_availability,
+    check_dated_availability,
     get_activity,
     validate_age,
     validate_weight,
@@ -66,6 +71,146 @@ def case_reply(case, language):
                              "कृपया अपनी पसंद की तारीख और समय बताएँ।",
                              "Preferred date aur time share karein."))
     return "\n\n".join(lines)
+
+
+def dated_decision(data, say):
+    intent = data["intent"]
+    now = local_now()
+    today = now.date()
+    preferred_date = data.get("preferred_date")
+    window = date_window(preferred_date, today) if preferred_date else (today, today + timedelta(days=30))
+    if window is None:
+        return {"status": "clarification", "reply": say(
+            "Which calendar date or period should I check? Please include the month.",
+            "मैं कौन सी तारीख या अवधि देखूँ? कृपया महीना भी बताएँ।",
+            "Kaunsi date ya period check karoon? Mahina bhi batayein.",
+        )}
+    start, end = window
+    if end < today:
+        return {"status": "unavailable", "reply": say(
+            "That date has passed. Which upcoming date should I check?",
+            "वह तारीख बीत चुकी है। आगे की कौन सी तारीख देखूँ?",
+            "Woh tareekh beet chuki hai. Aage ki kaunsi date check karoon?",
+        )}
+
+    group_size = data.get("group_size")
+    if group_size is not None and (type(group_size) is not int or group_size < 1):
+        return {"status": "clarification", "reply": say(
+            "How many people are in your group?",
+            "आपके समूह में कितने लोग हैं?",
+            "Aapke group mein kitne log hain?",
+        )}
+    avoid_crowds = data.get("avoid_crowds")
+    excluded_weekdays = data.get("excluded_weekdays", [])
+    sources, candidates = check_dated_availability(
+        data["activity_id"], start, end, group_size or 1, data.get("preferred_time"), now,
+        avoid_crowds=avoid_crowds, excluded_weekdays=excluded_weekdays,
+    )
+    if not candidates:
+        if not sources:
+            opening = say(
+                "I don’t have dated availability for that period.",
+                "मेरे पास उस अवधि के स्लॉट की जानकारी नहीं है।",
+                "Us period ke slots ki information mere paas nahi hai.",
+            )
+        elif sources == {"fictional"}:
+            opening = say(
+                "The fictional demo calendar has no matching session for that period.",
+                "उस अवधि के काल्पनिक डेमो कैलेंडर में कोई उपयुक्त स्लॉट नहीं मिला।",
+                "Fictional demo calendar mein us period ke liye koi suitable session nahi mila.",
+            )
+        else:
+            opening = say(
+                "The operator calendar has no matching session for that period.",
+                "उस अवधि के कैलेंडर में कोई उपयुक्त स्लॉट नहीं मिला।",
+                "Us period ke calendar mein koi suitable session nahi mila.",
+            )
+        if excluded_weekdays:
+            opening += " " + say(
+                "Would you like me to check another date or a wider range?",
+                "क्या मैं कोई और तारीख या लंबी अवधि देखूँ?",
+                "Kya main doosri date ya lamba period check karoon?",
+            )
+        return {"status": "human_review", "reply": opening + " " + say(
+            "An operator can confirm availability.",
+            "ऑपरेटर उपलब्धता की पुष्टि कर सकते हैं।",
+            "Operator availability confirm kar sakte hain.",
+        )}
+
+    def date_label(day):
+        english = f"{day:%A}, {day.day} {day:%B %Y}"
+        hindi = f"{HINDI_DAYS[day.weekday()]}, {day.day} {HINDI_MONTHS[day.month - 1]} {day.year}"
+        return say(english, hindi, english)
+
+    def times(candidate):
+        return ", ".join(slot["time"].strftime("%I:%M %p").lstrip("0") for slot in candidate["slots"])
+
+    best = candidates[0]
+    day, slots = date_label(best["date"]), times(best)
+    demo = best["source"] == "fictional"
+    if intent == "date_recommendation":
+        opening = say(f"My recommended date is **{day}**.", f"मेरी सुझाई तारीख **{day}** है।",
+                      f"Meri recommended date **{day}** hai.")
+    elif intent == "time_recommendation":
+        slot = best["slots"][0] if avoid_crowds else max(best["slots"], key=lambda item: item["capacity"])
+        time = slot["time"].strftime("%I:%M %p").lstrip("0")
+        opening = say(f"My recommended time is **{time} IST on {day}**.",
+                      f"मेरा सुझाया समय **{day} को {time} IST** है।",
+                      f"Mera recommended time **{day} ko {time} IST** hai.")
+    else:
+        opening = say(f"Matching slots on **{day}**.", f"**{day}** के लिए उपयुक्त स्लॉट।",
+                      f"**{day}** ke liye suitable slots.")
+    source = say("Fictional demo calendar", "काल्पनिक डेमो कैलेंडर", "Fictional demo calendar") if demo else say(
+        "Operator-verified calendar", "ऑपरेटर से सत्यापित कैलेंडर", "Operator-verified calendar",
+    )
+    lines = [opening + f" ({source})", say(f"Suitable slots (IST): {slots}",
+             f"उपयुक्त स्लॉट (IST): {slots}", f"Suitable slots (IST): {slots}")]
+    if intent in ("date_recommendation", "time_recommendation"):
+        if group_size:
+            lines.append(say(
+                f"The calendar has {len(best['slots'])} suitable "
+                f"{'slot' if len(best['slots']) == 1 else 'slots'} on this date for your group of {group_size}.",
+                f"इस तारीख को आपके {group_size} लोगों के लिए {len(best['slots'])} उपयुक्त स्लॉट हैं।",
+                f"Is date par aapke {group_size} logon ke liye {len(best['slots'])} suitable slot hain.",
+            ))
+        else:
+            lines.append(say(
+                "The calendar shows open seats in these slots. Share your group size to check capacity.",
+                "इन स्लॉट में सीटें हैं। जगह जाँचने के लिए अपने समूह का आकार बताएँ।",
+                "In slots mein jagah hai. Capacity check karne ke liye group size batayein.",
+            ))
+    if avoid_crowds:
+        if busier_period(best["date"], data["activity_id"]):
+            lines.append(say(
+                "This falls in a typically busier period. If your dates are flexible, try a weekday outside the holiday period.",
+                "इस दौरान आम तौर पर ज़्यादा भीड़ होती है। तारीख बदल सकते हैं तो छुट्टियों से अलग कोई कामकाजी दिन चुनें।",
+                "Is period mein aam taur par zyada rush hota hai. Date flexible hai toh holidays se alag koi weekday dekhein.",
+            ))
+        else:
+            lines.append(say(
+                "Weekdays outside holidays tend to be quieter. Morning departures may help you avoid the rush.",
+                "छुट्टियों से अलग कामकाजी दिनों में आम तौर पर कम भीड़ होती है। सुबह का स्लॉट भी मदद कर सकता है।",
+                "Holidays ke bahar weekdays par aam taur par kam bheed hoti hai. Morning departure se rush kam mil sakta hai.",
+            ))
+        lines.append(say(
+            "I don’t have live crowd counts. Ask the operator which departure has the fewest groups booked.",
+            "मेरे पास भीड़ की लाइव जानकारी नहीं है। ऑपरेटर से पूछें कि किस समय सबसे कम समूह बुक हैं।",
+            "Mere paas live crowd count nahi hai. Operator se poochhein kis departure mein sabse kam groups booked hain.",
+        ))
+    alternatives = candidates[1:3]
+    if alternatives:
+        lines.append(say("Other suitable dates", "दूसरी उपयुक्त तारीखें", "Doosri suitable dates") + "\n" +
+                     "\n".join(f"- {date_label(item['date'])} ({times(item)} IST)" for item in alternatives))
+    elif intent == "date_recommendation":
+        lines.append(say("I found no other suitable dates in this period.",
+                         "इस अवधि में कोई दूसरी उपयुक्त तारीख नहीं मिली।",
+                         "Is period mein koi aur suitable date nahi mili."))
+    lines.append(say(
+        "Please ask the operator to confirm availability and participant eligibility before booking.",
+        "बुकिंग से पहले उपलब्धता और प्रतिभागियों की पात्रता की पुष्टि ऑपरेटर से करें।",
+        "Booking se pehle availability aur participant eligibility operator se confirm karein.",
+    ))
+    return {"status": "sample_available" if demo else "information", "reply": "\n\n".join(lines)}
 
 
 def make_decision(data):
@@ -173,6 +318,11 @@ def make_decision(data):
             "Aap rafting, bungee jumping ya paragliding mein interested hain?",
         ))
 
+    if intent in ("date_recommendation", "time_recommendation") or (
+        intent in ("availability", "booking") and (data.get("preferred_date") or data.get("preferred_time"))
+    ):
+        return dated_decision(data, say)
+
     name = HINDI_ACTIVITIES[activity_id] if language == "hindi" else activity["name"]
     heading = f"**{name}**\n\n"
     minimum_age = activity["minimum_age"]
@@ -206,7 +356,7 @@ def make_decision(data):
     if intent == "price" and group_size is None:
         return result("information", f"{heading}{unit_price}\n\n{ask_group}")
 
-    if intent in ("price", "availability", "booking") or group_size is not None:
+    if intent in ("price", "availability", "booking"):
         if group_size is None:
             return result("clarification", ask_group)
         price = calculate_price(activity_id, group_size)
@@ -238,8 +388,9 @@ def make_decision(data):
                              f"- {time}: {seats} jagah"))
         slot_label = say("Suitable sample slots", "उपयुक्त डेमो स्लॉट", "Group ke liye demo slots")
         slot_text = "\n".join(lines)
+        booking_price = f"\n\n**{total_line}**" if intent == "booking" else ""
         return result("sample_available",
-                      f"{heading}{group}\n\n**{slot_label}**\n\n{slot_text}\n\n**{total_line}**\n\n" + say(
+                      f"{heading}{group}\n\n**{slot_label}**\n\n{slot_text}{booking_price}\n\n" + say(
                           "These are undated demo slots. The operator must confirm the date, time and participant eligibility.",
                           "ये डेमो स्लॉट हैं। तारीख, समय और सभी प्रतिभागियों की पात्रता ऑपरेटर से तय होगी।",
                           "Ye demo slots hain. Date, time aur participants ki eligibility operator confirm karenge.",
