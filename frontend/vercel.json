@@ -2,7 +2,7 @@
   "framework": "vite",
   "rewrites": [
     {
-      "source": "/chat-model/v1beta/models/gemini-3.5-flash-lite\\:generateContent",
+      "source": "/chat-model/v1/models/gemini-3.5-flash-lite\\:generateContent",
       "destination": "/api/chat-intent"
     },
     {
