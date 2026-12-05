@@ -8,6 +8,7 @@ from functools import lru_cache
 from typing import Literal
 
 from dotenv import load_dotenv
+from demo_intent import parse_demo_enquiry
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -192,6 +193,10 @@ def extract_intent(message, history=None):
     except Exception:
 
         logging.exception("Intent extraction failed")
+
+        demo = parse_demo_enquiry(message, history)
+        if demo:
+            return CustomerIntent(**demo).model_dump()
 
         language = "english"
         if re.search(r"[\u0900-\u097f]", message):
