@@ -16,7 +16,13 @@ HINGLISH_CHANGE = re.compile(
     rf"booking (?P<booking>[a-z0-9]+-[a-z0-9]+) ko (?P<date>{DAY})"
     rf"(?: (?P<time>{TIME}))? (?:par |pe )?shift (?:karna hai|karo)"
 )
+ACTIVITIES.update({"river rafting": "rafting", "bungee jumping": "bungee"})
 ACTIVITY = "|".join(ACTIVITIES)
+PARTY = rf"(?P<count>{COUNT})(?: people| persons| rafters| guests| of us)?"
+BOOK = re.compile(
+    rf"(?:(?:i|we)(?: want to| would like to|[’']d like to) |can (?:i|we) |please )?"
+    rf"(?:book|reserve) (?:a |an )?(?P<activity>{ACTIVITY})(?: trip)?(?: for {PARTY})?"
+)
 QUOTE = re.compile(
     rf"(?:how much (?:is|does)|what is the (?:price|cost) of) (?P<activity>{ACTIVITY})"
     rf"(?: cost)? for (?P<count>{COUNT})(?: people| persons| rafters)?"
@@ -32,6 +38,20 @@ SLOTS = re.compile(
 
 def parse_demo_enquiry(message, history):
     text = " ".join(message.casefold().strip(" .?!।").split())
+    booking = BOOK.fullmatch(text)
+    party = re.fullmatch(PARTY, text)
+    if party and history and len(history) >= 2:
+        previous, response = history[-2:]
+        if (previous["role"] == "user" and response["role"] == "assistant"
+                and response["text"] == "How many people are in your group?"):
+            booking = BOOK.fullmatch(previous["text"].casefold().strip(" .?!।"))
+    if booking:
+        count = party["count"] if party else booking["count"]
+        size = int(count) if count and count.isdecimal() else NUMBERS.get(count)
+        if size is None or size > 0:
+            return dict(intent="booking", language="english", activity_id=ACTIVITIES[booking["activity"]],
+                        group_size=size, multiple_participants=bool(size and size > 1))
+
     for pattern, intent, language in [(QUOTE, "price", "english"), (HINDI_QUOTE, "price", "hindi"),
                                       (SLOTS, "availability", "english")]:
         match = pattern.fullmatch(text)
