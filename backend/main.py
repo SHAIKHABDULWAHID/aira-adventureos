@@ -107,6 +107,12 @@ def open_session(
     return issue_session(request, x_demo_key, payload.legacy_session_id)
 
 
+@app.post("/session/reset")
+def reset_session(request: Request, response: Response, owner: UUID = Depends(require_session)):
+    response.headers["Cache-Control"] = "no-store"
+    return issue_session(request, None, None, previous_session=owner)
+
+
 @app.get("/history/{session_id}")
 def history(session_id: UUID, response: Response, owner: UUID = Depends(require_session)):
     if owner != session_id:

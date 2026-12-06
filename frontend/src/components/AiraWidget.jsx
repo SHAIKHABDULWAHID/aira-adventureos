@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { ArrowLeft, Bot, CircleHelp, Headphones, Languages, LoaderCircle, MessageCircle, Search, Send, X } from "lucide-react";
+import { ArrowLeft, Bot, CircleHelp, Headphones, Languages, LoaderCircle, MessageCircle, RotateCcw, Search, Send, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import { forgetSession, getSession, sessionFetch } from "../session";
+import { forgetSession, getSession, resetSession, sessionFetch } from "../session";
 
 const AiraVoice = lazy(() => import("./AiraVoice"));
 const greeting = {
@@ -140,6 +140,8 @@ export default function AiraWidget({ embedded = false, ref }) {
   const [messages, setMessages] = useState([greeting]);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState("");
   const [caseReference, setCaseReference] = useState("");
   const launcherRef = useRef(null);
@@ -190,6 +192,7 @@ export default function AiraWidget({ embedded = false, ref }) {
   const open = useCallback((nextMode, prompt = "") => {
     setOpen(true);
     setMode(nextMode);
+    setConfirmReset(false);
     if (prompt) setDraft(prompt);
     if (nextMode !== "home" && access === "idle") connect();
   }, [access, connect]);
@@ -200,7 +203,7 @@ export default function AiraWidget({ embedded = false, ref }) {
     if (!isOpen) return;
     const target = mode === "chat" && access === "ready" ? inputRef.current : headingRef.current;
     target?.focus({ preventScroll: true });
-  }, [access, isOpen, mode]);
+  }, [access, isOpen, mode, session]);
 
   useEffect(() => {
     if (isOpen && mode === "chat") endRef.current?.scrollIntoView({ block: "nearest" });
@@ -209,6 +212,7 @@ export default function AiraWidget({ embedded = false, ref }) {
   function close() {
     setOpen(false);
     setMode("home");
+    setConfirmReset(false);
     launcherRef.current?.focus();
   }
 
@@ -219,6 +223,24 @@ export default function AiraWidget({ embedded = false, ref }) {
     connect();
   }
 
+  async function resetChat() {
+    if (!session || sending.current || resetting) return;
+    setResetting(true);
+    setError("");
+    try {
+      const fresh = await resetSession(session);
+      setSession(fresh);
+      setMessages([greeting]);
+      setDraft("");
+      setCaseReference("");
+      setConfirmReset(false);
+    } catch {
+      setError("AIRA couldn’t start a new chat. Your current chat is still open.");
+    } finally {
+      setResetting(false);
+    }
+  }
+
   function addTurn(text, reply) {
     setMessages(previous => [...previous, { role: "user", text }, { role: "assistant", text: reply }]);
   }
@@ -226,7 +248,7 @@ export default function AiraWidget({ embedded = false, ref }) {
   async function send(event) {
     event.preventDefault();
     const text = draft.trim();
-    if (!session || !text || sending.current) return;
+    if (!session || !text || sending.current || resetting || confirmReset) return;
     sending.current = true;
     setPending(text);
     setDraft("");
@@ -277,13 +299,18 @@ export default function AiraWidget({ embedded = false, ref }) {
           className="mb-3 flex max-h-[calc(100dvh-92px)] w-[min(390px,calc(100vw-32px))] flex-col overflow-hidden rounded-3xl border border-[#ceded5] bg-white shadow-[0_22px_70px_#102f2a35]">
           <header className="flex items-center gap-2 bg-[#103d34] px-4 py-3 text-white">
             {mode !== "home" && (
-              <button type="button" aria-label="Back to assistant menu" onClick={() => setMode("home")}
+              <button type="button" aria-label="Back to assistant menu" onClick={() => { setMode("home"); setConfirmReset(false); }} disabled={resetting}
                 className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15"><ArrowLeft size={19} /></button>
             )}
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#d5ebda] text-[#174b40]" aria-hidden="true"><Bot size={21} /></span>
             <h2 id="aira-panel-title" tabIndex={-1} ref={headingRef} className="min-w-0 flex-1 text-base font-semibold">{title}</h2>
             {mode === "chat" && access === "ready" && hasContact && (
-              <button type="button" aria-label="Switch to voice" onClick={startTalk} disabled={Boolean(pending)}
+              <button type="button" aria-label="Reset chat" title="Reset chat" aria-expanded={confirmReset}
+                onClick={() => { setConfirmReset(value => !value); setError(""); }} disabled={Boolean(pending) || resetting}
+                className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15 disabled:opacity-55"><RotateCcw size={18} /></button>
+            )}
+            {mode === "chat" && access === "ready" && hasContact && (
+              <button type="button" aria-label="Switch to voice" onClick={startTalk} disabled={Boolean(pending) || confirmReset || resetting}
                 className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-white/15"><Headphones size={19} /></button>
             )}
             <button type="button" aria-label="Close assistant" onClick={close}
@@ -331,6 +358,17 @@ export default function AiraWidget({ embedded = false, ref }) {
 
             {mode === "chat" && access === "ready" && hasContact && (
               <>
+                {confirmReset && (
+                  <div role="group" aria-label="Confirm chat reset" className="space-y-2 border-b border-[#dce5dc] p-4">
+                    <p className="text-sm">Start over with a blank chat? We’ll keep your contact details. Earlier requests stay with the operator, and their status is tied to the old chat.</p>
+                    <div className="flex gap-2">
+                      <button type="button" className={primary} onClick={resetChat} disabled={resetting}>
+                        {resetting ? "Resetting…" : "Start new chat"}
+                      </button>
+                      <button type="button" className={secondary} onClick={() => { setConfirmReset(false); setError(""); }} disabled={resetting}>Cancel</button>
+                    </div>
+                  </div>
+                )}
                 <div role="log" aria-label="Chat transcript" className="min-h-28 flex-1 space-y-3 overflow-y-auto bg-[#f5f8f3] p-4 [max-height:345px]">
                   {[...messages, ...(pending ? [{ role: "user", text: pending }] : [])].map((item, index) => {
                     const reference = item.role === "assistant" && item.text.match(casePattern)?.[0];
@@ -365,8 +403,8 @@ export default function AiraWidget({ embedded = false, ref }) {
                 {error && <p role="alert" className="px-4 pt-2 text-xs text-red-800">{error}</p>}
                 <form className="flex items-center gap-2 p-3" onSubmit={send}>
                   <input ref={inputRef} className={inputStyle} aria-label="Your message" placeholder="Ask about an adventure…" value={draft}
-                    onChange={event => setDraft(event.target.value)} maxLength={2000} />
-                  <button type="submit" aria-label="Send message" className={primary + " shrink-0 !px-3"} disabled={Boolean(pending) || !draft.trim()}><Send size={18} /></button>
+                    onChange={event => setDraft(event.target.value)} maxLength={2000} disabled={confirmReset || resetting} />
+                  <button type="submit" aria-label="Send message" className={primary + " shrink-0 !px-3"} disabled={Boolean(pending) || confirmReset || resetting || !draft.trim()}><Send size={18} /></button>
                 </form>
               </>
             )}

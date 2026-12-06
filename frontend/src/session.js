@@ -46,7 +46,10 @@ async function openSession(accessKey) {
   if (response.status === 401) return null;
   if (!response.ok) throw new Error("Session unavailable");
 
-  const session = await response.json();
+  return rememberSession(await response.json());
+}
+
+function rememberSession(session) {
   currentSession = session;
   try {
     localStorage.setItem(storageKey, JSON.stringify(session));
@@ -79,4 +82,10 @@ export function sessionFetch(session, path, options = {}) {
     cache: "no-store",
     headers: { "X-AIRA-Session": session.token, ...options.headers },
   });
+}
+
+export async function resetSession(session) {
+  const response = await sessionFetch(session, "/session/reset", { method: "POST" });
+  if (!response.ok) throw new Error("Couldn’t reset chat");
+  return rememberSession(await response.json());
 }

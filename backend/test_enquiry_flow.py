@@ -62,6 +62,32 @@ class EnquiryFlowTest(unittest.TestCase):
         self.assertNotIn("resolution_note", case)
         self.assertEqual(self.client.get("/operator/summary", headers=self.operator).json()["review_enquiries"], 0)
 
+    def test_reset_starts_fresh_without_deleting_existing_requests(self):
+        with patch.dict(os.environ, {"AIRA_DEMO_ACCESS_KEY": "visitor-key"}):
+            session_id, owner = self.new_session({"X-Demo-Key": "visitor-key"})
+            contact = self.client.put("/session/contact", headers=owner,
+                                       json={"customer_name": "Test Visitor", "phone": "+919876543210"})
+            self.assertEqual(contact.status_code, 200, contact.text)
+            with patch("ai_engine.extract_intent", return_value={
+                "intent": "human_support", "language": "english", "requires_human": True,
+            }):
+                reply = self.client.post("/chat", headers=owner,
+                                         json={"message": "Talk to an operator"}).json()["reply"]
+            reference = next(part for part in reply.split() if part.startswith("AR-"))
+
+            self.assertEqual(self.client.post("/session/reset").status_code, 401)
+            response = self.client.post("/session/reset", headers=owner)
+            self.assertEqual(response.status_code, 200, response.text)
+            fresh_id = response.json()["id"]
+            fresh = {"X-AIRA-Session": response.json()["token"]}
+            self.assertNotEqual(fresh_id, session_id)
+            history = self.client.get(f"/history/{fresh_id}", headers=fresh)
+            self.assertEqual(history.json(), {"messages": [], "has_contact": True})
+            self.assertEqual(self.client.get(f"/history/{session_id}", headers=fresh).status_code, 404)
+            self.assertEqual(self.client.get(f"/cases/{reference}", headers=owner).status_code, 200)
+            queue = self.client.get("/operator/enquiries", headers=self.operator).json()["enquiries"]
+            self.assertEqual(queue[0]["case_reference"], reference)
+
     def test_gate_rejects_old_sessions_and_protects_credits(self):
         _, local_session = self.new_session()
         self.assertEqual(self.client.get("/voice/token").status_code, 401)

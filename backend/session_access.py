@@ -47,10 +47,11 @@ def access_key(request):
     return key
 
 
-def issue_session(request, demo_key, legacy_session_id):
+def issue_session(request, demo_key, legacy_session_id, *, previous_session=None):
     key = access_key(request)
     limit_requests("session", client_address(request), 20)
-    if not public_demo() and key and not secrets.compare_digest(key.encode(), (demo_key or "").encode()):
+    if (previous_session is None and not public_demo() and key
+            and not secrets.compare_digest(key.encode(), (demo_key or "").encode())):
         raise HTTPException(401, "Enter a valid demo access key.")
 
     # Only the localhost demo can claim its previous browser-generated UUID.
@@ -67,6 +68,11 @@ def issue_session(request, demo_key, legacy_session_id):
         """, (session_id, _hash(token, key)))
         if not inserted.rowcount:
             raise HTTPException(409, "This session already has an access credential.")
+        if previous_session is not None:
+            connection.execute("""
+                INSERT INTO session_contacts (session_id, customer_name, phone)
+                SELECT ?, customer_name, phone FROM session_contacts WHERE session_id = ?
+            """, (session_id, str(previous_session)))
         connection.commit()
     finally:
         connection.close()
