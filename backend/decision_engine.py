@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from date_preferences import HINDI_DAYS, HINDI_MONTHS, date_window, local_now
-from operator_data import OPERATOR_DATA
+from operator_data import DEMO_OPERATORS, OPERATOR_DATA
 from validation_engine import (
     busier_period,
     calculate_price,
@@ -102,9 +102,10 @@ def dated_decision(data, say):
         )}
     avoid_crowds = data.get("avoid_crowds")
     excluded_weekdays = data.get("excluded_weekdays", [])
+    earliest = data.get("earliest", False)
     sources, candidates = check_dated_availability(
         data["activity_id"], start, end, group_size or 1, data.get("preferred_time"), now,
-        avoid_crowds=avoid_crowds, excluded_weekdays=excluded_weekdays,
+        avoid_crowds=avoid_crowds, excluded_weekdays=excluded_weekdays, earliest=earliest,
     )
     if not candidates:
         if not sources:
@@ -125,7 +126,7 @@ def dated_decision(data, say):
                 "उस अवधि के कैलेंडर में कोई उपयुक्त स्लॉट नहीं मिला।",
                 "Us period ke calendar mein koi suitable session nahi mila.",
             )
-        if excluded_weekdays:
+        if excluded_weekdays or preferred_date or data.get("preferred_time") or group_size:
             opening += " " + say(
                 "Would you like me to check another date or a wider range?",
                 "क्या मैं कोई और तारीख या लंबी अवधि देखूँ?",
@@ -152,7 +153,7 @@ def dated_decision(data, say):
         opening = say(f"My recommended date is **{day}**.", f"मेरी सुझाई तारीख **{day}** है।",
                       f"Meri recommended date **{day}** hai.")
     elif intent == "time_recommendation":
-        slot = best["slots"][0] if avoid_crowds else max(best["slots"], key=lambda item: item["capacity"])
+        slot = best["slots"][0] if avoid_crowds or earliest else max(best["slots"], key=lambda item: item["capacity"])
         time = slot["time"].strftime("%I:%M %p").lstrip("0")
         opening = say(f"My recommended time is **{time} IST on {day}**.",
                       f"मेरा सुझाया समय **{day} को {time} IST** है।",
@@ -179,6 +180,30 @@ def dated_decision(data, say):
                 "इन स्लॉट में सीटें हैं। जगह जाँचने के लिए अपने समूह का आकार बताएँ।",
                 "In slots mein jagah hai. Capacity check karne ke liye group size batayein.",
             ))
+    if earliest:
+        if avoid_crowds and not busier_period(best["date"], data["activity_id"]):
+            lines.append(say(
+                "This is the earliest match among the dates expected to be quieter.",
+                "कम भीड़ की संभावना वाली तारीखों में यह पहला उपयुक्त विकल्प है।",
+                "Kam rush ki ummeed wali dates mein ye sabse pehla suitable option hai.",
+            ))
+        else:
+            lines.append(say(
+                "This is the earliest matching option in the calendar.",
+                "यह आपकी शर्तों के अनुसार कैलेंडर का पहला विकल्प है।",
+                "Ye aapki sharton ke hisaab se calendar ka sabse pehla option hai.",
+            ))
+    if data.get("include_price"):
+        price = calculate_price(data["activity_id"], group_size or 1)
+        unit, total = price["price_per_person"], price["total_price"]
+        if group_size:
+            lines.append(say(f"Demo price: ₹{total:,} for {group_size} people (₹{unit:,} each).",
+                             f"डेमो कीमत: {group_size} लोगों के लिए ₹{total:,} (₹{unit:,} प्रति व्यक्ति)।",
+                             f"Demo daam: {group_size} logon ke liye ₹{total:,} (₹{unit:,} har person)."))
+        else:
+            lines.append(say(f"Demo price: ₹{unit:,} per person.",
+                             f"डेमो कीमत: ₹{unit:,} प्रति व्यक्ति।",
+                             f"Demo daam: ₹{unit:,} har person."))
     if avoid_crowds:
         if busier_period(best["date"], data["activity_id"]):
             lines.append(say(
@@ -211,6 +236,83 @@ def dated_decision(data, say):
         "Booking se pehle availability aur participant eligibility operator se confirm karein.",
     ))
     return {"status": "sample_available" if demo else "information", "reply": "\n\n".join(lines)}
+
+
+def operator_directory_reply(data, say):
+    now = local_now()
+    today = now.date()
+    phrase = data.get("preferred_date")
+    window = date_window(phrase, today) if phrase else (today, today + timedelta(days=14))
+    if not window:
+        return {"status": "clarification", "reply": say(
+            "Which date or period should I check for the listed operators?",
+            "मैं इन ऑपरेटरों के लिए कौन सी तारीख या अवधि देखूँ?",
+            "In operators ke liye kaunsi date ya period check karoon?",
+        )}
+    if window[1] < today:
+        return {"status": "unavailable", "reply": say(
+            "That date has passed. Which upcoming date should I check?",
+            "वह तारीख बीत चुकी है। आगे की कौन सी तारीख देखूँ?",
+            "Woh tareekh beet chuki hai. Aage ki kaunsi date check karoon?",
+        )}
+
+    selected = data.get("directory_activities") or ([data["activity_id"]] if data.get("activity_id") else [])
+    operator_id = data.get("operator_id")
+    operators = [operator for operator in DEMO_OPERATORS if
+                 (not selected or operator["activity_id"] in selected)
+                 and (not operator_id or operator["id"] == operator_id)]
+    if not operators:
+        return {"status": "clarification", "reply": say(
+            "I couldn’t find that operator in the demo directory. Which activity should I look up?",
+            "वह ऑपरेटर डेमो सूची में नहीं मिला। मैं कौन सी गतिविधि देखूँ?",
+            "Woh operator demo directory mein nahi mila. Kaunsi activity dekhni hai?",
+        )}
+
+    lines = [say(
+        "**Fictional demo operator directory**. The names, addresses and slots below are sample data.",
+        "**काल्पनिक डेमो ऑपरेटर सूची**। नीचे दिए नाम, पते और स्लॉट उदाहरण हैं।",
+        "**Fictional demo operator directory**. Neeche diye naam, pate aur slots sample hain.",
+    )]
+    group_size = data.get("group_size")
+    if group_size:
+        lines.append(say(f"Showing sample slots with room for {group_size}.",
+                         f"{group_size} लोगों के लिए जगह वाले डेमो स्लॉट दिखाए जा रहे हैं।",
+                         f"{group_size} logon ke liye jagah wale demo slots dikha rahi hoon."))
+    for activity in OPERATOR_DATA["activities"]:
+        activity_id = activity["id"]
+        entries = [operator for operator in operators if operator["activity_id"] == activity_id]
+        if not entries:
+            continue
+        lines.append(f"### {say(activity['name'], HINDI_ACTIVITIES[activity_id], activity['name'])}")
+        for operator in entries:
+            _, days = check_dated_availability(
+                activity_id, *window, group_size or 1, data.get("preferred_time"), now,
+                demo_operator=operator, earliest=True, excluded_weekdays=data.get("excluded_weekdays", ()),
+                avoid_crowds=bool(data.get("avoid_crowds")),
+            )
+            address_label = say("Demo address", "डेमो पता", "Demo pata")
+            details = [f"**{operator['name']}**", f"{address_label}: {operator['address']}"]
+            for day in days[:1 if len(operators) > 2 else 2]:
+                date = day["date"]
+                date_label = say(f"{date:%a}, {date.day} {date:%b %Y}",
+                                 f"{HINDI_DAYS[date.weekday()]}, {date.day} {HINDI_MONTHS[date.month - 1]} {date.year}",
+                                 f"{date:%a}, {date.day} {date:%b %Y}")
+                seats_label = say("seats", "सीटें", "seats")
+                slots = ", ".join(f"{slot['time']:%I:%M %p} ({slot['capacity']} {seats_label})"
+                                  for slot in day["slots"])
+                details.append(f"- {date_label}: {slots} IST")
+            if not days:
+                details.append(say("No matching demo slots for the requested period or group size.",
+                                   "उस अवधि या समूह के लिए कोई उपयुक्त डेमो स्लॉट नहीं है।",
+                                   "Us period ya group ke liye koi matching demo slot nahi hai."))
+            lines.append("  \n".join(details[:2]) + "\n\n" + "\n".join(details[2:]))
+
+    lines.append(say(
+        "For a real trip, confirm the operator, meeting point, and availability before travelling.",
+        "वास्तविक यात्रा से पहले ऑपरेटर, मिलने की जगह और उपलब्धता की पुष्टि करें।",
+        "Real trip se pehle operator, meeting point aur availability confirm karein.",
+    ))
+    return {"status": "information", "reply": "\n\n".join(lines)}
 
 
 def make_decision(data):
@@ -291,6 +393,9 @@ def make_decision(data):
             "इस जानकारी की पुष्टि ऑपरेटर से करनी होगी।",
             "Is enquiry ke liye operator confirmation zaroori hai.",
         ))
+
+    if intent == "operator_directory":
+        return operator_directory_reply(data, say)
 
     if not activity:
         if intent == "greeting":
