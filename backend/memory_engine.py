@@ -194,7 +194,10 @@ def save_conversation(
                 details.get("activity_id"), details.get("group_size"),
                 details.get("preferred_date"), details.get("preferred_time"),
                 json.dumps({"avoid_crowds": details.get("avoid_crowds"),
-                            "excluded_weekdays": details.get("excluded_weekdays", [])}),
+                            "excluded_weekdays": details.get("excluded_weekdays", []),
+                            "earliest": details.get("earliest", False),
+                            "directory_activities": details.get("directory_activities", []),
+                            "operator_id": details.get("operator_id")}),
             ))
         if case:
             connection.execute("""

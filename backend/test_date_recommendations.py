@@ -83,6 +83,44 @@ class DateRecommendationTest(unittest.TestCase):
         self.assertIn("don’t have dated availability", missing["reply"])
         self.assertIn("operator can confirm", missing["reply"])
 
+    def test_reasoning_effort_higher_for_tradeoffs_than_simple_quotes(self):
+        with patch("intent_engine.MODEL", "gemini-3.5-flash-lite"), patch("intent_engine.get_client") as client:
+            generate = client.return_value.models.generate_content
+            generate.return_value = SimpleNamespace(
+                text=CustomerIntent(intent="price", activity_id="rafting", group_size=6).model_dump_json(),
+            )
+            extract_intent("How much is rafting for six people?")
+            self.assertEqual(generate.call_args.kwargs["config"].thinking_config.thinking_level.value, "LOW")
+            extract_intent("What if we prefer a weekday instead, but need space for nine?")
+            self.assertEqual(generate.call_args.kwargs["config"].thinking_config.thinking_level.value, "MEDIUM")
+
+    def test_earliest_group_date_followup_and_explicit_quote(self):
+        with patch("intent_engine.get_client", side_effect=RuntimeError("Offline")), self.assertLogs(level="ERROR"):
+            enquiry = extract_intent("What's the earliest day this month for rafting for 5 people, and how much will it cost?")
+            self.assertEqual(enquiry["intent"], "date_recommendation")
+            reply = make_decision(enquiry)["reply"]
+            self.assertIn("Sunday, 6 December 2026", reply)
+            self.assertIn("earliest matching option", reply)
+            self.assertIn("₹4,000 for 5 people", reply)
+
+            history = [{"role": "user", "text": "Earliest day this month", "details": enquiry}]
+            why = extract_intent("Why that day?", history)
+            self.assertTrue(why["earliest"])
+            self.assertEqual(why["preferred_date"], "this month")
+            self.assertIn("earliest matching option", make_decision(why)["reply"])
+            self.assertNotIn("₹", make_decision(why)["reply"])
+
+    def test_earliest_quiet_day_respects_group_capacity(self):
+        with patch("intent_engine.get_client", side_effect=RuntimeError("Offline")), self.assertLogs(level="ERROR"):
+            enquiry = extract_intent("Earliest quiet day for rafting this month, except Sundays, for 5 people?")
+        reply = make_decision(enquiry)["reply"]
+        self.assertIn("Wednesday, 9 December 2026", reply)
+        self.assertIn("earliest match among the dates expected to be quieter", reply)
+        self.assertNotIn("₹", reply)
+        bigger = make_decision({**enquiry, "group_size": 9})["reply"]
+        self.assertIn("Saturday, 12 December 2026", bigger)
+        self.assertIn("typically busier period", bigger)
+
     def test_time_preference_and_capacity_change_the_recommendation(self):
         enquiry = {"intent": "time_recommendation", "activity_id": "rafting", "preferred_date": "next weekend",
                    "preferred_time": "सुबह", "group_size": 11}

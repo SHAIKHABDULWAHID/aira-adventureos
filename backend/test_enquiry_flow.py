@@ -134,6 +134,52 @@ class EnquiryFlowTest(unittest.TestCase):
         self.assertIn("कुल डेमो कीमत", reply)
         self.assertNotIn("Group size", reply)
 
+    def test_operator_directory_across_activities_and_named_followup(self):
+        from datetime import datetime
+        from date_preferences import KOLKATA
+
+        _, owner = self.new_session()
+
+        def ask(message):
+            response = self.client.post("/chat", headers=owner, json={"message": message})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["reply"]
+
+        with (patch("intent_engine.get_client", side_effect=RuntimeError("Offline")),
+              patch("decision_engine.local_now", return_value=datetime(2026, 12, 7, 10, tzinfo=KOLKATA)),
+              self.assertLogs(level="ERROR")):
+            full = ask("Show me operators for all activities with their addresses and slots")
+            self.assertIn("Fictional demo operator directory", full)
+            for name in ("RapidQuest Adventures", "Riverbend Paddlers", "Cliffline Bungee",
+                         "Canyon Spring Adventures", "RidgeGlide Tandems", "Skymeadow Paragliding"):
+                self.assertIn(name, full)
+            self.assertEqual(full.count("Demo address:"), 6)
+            self.assertIn("08:30 AM", full)
+
+            selected = ask("Show operators for rafting and paragliding")
+            self.assertIn("Riverbend Paddlers", selected)
+            self.assertIn("Skymeadow Paragliding", selected)
+            self.assertNotIn("Cliffline Bungee", selected)
+
+            named = ask("What slots does Riverbend have tomorrow for 7 people?")
+            self.assertIn("Tue, 8 Dec 2026: 08:30 AM (8 seats) IST", named)
+            self.assertNotIn("10:30 AM", named)
+            self.assertNotIn("RapidQuest", named)
+
+            followup = ask("What about Wednesday?")
+            self.assertIn("Riverbend Paddlers", followup)
+            self.assertIn("No matching demo slots", followup)
+            self.assertIn("₹3,500", ask("How much is bungee jumping?"))
+
+            hindi = ask("पैराग्लाइडिंग ऑपरेटरों के पते और स्लॉट बताएं")
+            self.assertIn("काल्पनिक डेमो ऑपरेटर सूची", hindi)
+            self.assertIn("RidgeGlide Tandems", hindi)
+            self.assertNotIn("Cliffline Bungee", hindi)
+
+        rows = self.client.get("/operator/enquiries", headers=self.operator).json()["enquiries"]
+        self.assertEqual(rows[0]["intent"], "operator_directory")
+        self.assertEqual(rows[-1]["intent"], "operator_directory")
+
     def test_chat_greeting_and_catalog_during_model_outage(self):
         _, owner = self.new_session()
         with patch("intent_engine.get_client", side_effect=RuntimeError("Model unavailable")) as model:

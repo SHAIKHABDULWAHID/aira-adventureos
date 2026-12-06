@@ -118,3 +118,67 @@ def get_activity_calendar(activity, today):
     if OPERATOR_DATA["fictional"] and activity["id"] == "rafting":
         return demo_rafting_calendar(today)
     return {}
+
+
+# All names, addresses and session inventory in this directory are demo fixtures.
+# The neighborhoods give geographic context. The venues and unit numbers are fictional.
+DEMO_OPERATORS = (
+    {
+        "id": "rapidquest", "activity_id": "rafting", "name": "RapidQuest Adventures",
+        "address": "Unit R1, Demo River Centre, Shivpuri, Rishikesh, Uttarakhand",
+        "schedule": {2: (("09:00", 6), ("11:00", 4)), 5: (("09:00", 8), ("11:00", 12)),
+                     6: (("09:00", 10), ("11:00", 10))},
+    },
+    {
+        "id": "riverbend", "activity_id": "rafting", "name": "Riverbend Paddlers",
+        "address": "Unit R2, Demo Riverside Hub, Tapovan, Rishikesh, Uttarakhand",
+        "schedule": {1: (("08:30", 8), ("10:30", 6)), 3: (("08:30", 8), ("10:30", 6)),
+                     5: (("08:30", 10), ("10:30", 8))},
+    },
+    {
+        "id": "cliffline", "activity_id": "bungee", "name": "Cliffline Bungee",
+        "address": "Unit B1, Demo Jump Centre, Mohan Chatti area, Rishikesh, Uttarakhand",
+        "schedule": {3: (("10:00", 5), ("14:00", 3)), 5: (("10:00", 5), ("14:00", 3)),
+                     6: (("10:00", 5), ("14:00", 3))},
+    },
+    {
+        "id": "canyon-spring", "activity_id": "bungee", "name": "Canyon Spring Adventures",
+        "address": "Unit B2, Demo Canyon Pavilion, Shivpuri area, Rishikesh, Uttarakhand",
+        "schedule": {2: (("09:30", 4), ("13:00", 3)), 4: (("09:30", 4), ("13:00", 3)),
+                     6: (("09:30", 4), ("13:00", 3))},
+    },
+    {
+        "id": "ridgeglide", "activity_id": "paragliding", "name": "RidgeGlide Tandems",
+        "address": "Unit P1, Demo Flight Centre, Rishikesh, Uttarakhand",
+        "schedule": {2: (("10:00", 4), ("16:00", 6)), 5: (("10:00", 4), ("16:00", 6)),
+                     6: (("10:00", 4), ("16:00", 6))},
+    },
+    {
+        "id": "skymeadow", "activity_id": "paragliding", "name": "Skymeadow Paragliding",
+        "address": "Unit P2, Demo Foothills Desk, Rishikesh, Uttarakhand",
+        "schedule": {1: (("09:30", 3), ("15:30", 4)), 4: (("09:30", 3), ("15:30", 4)),
+                     5: (("09:30", 3), ("15:30", 4))},
+    },
+)
+OPERATOR_DATA["demo_operators"] = DEMO_OPERATORS
+
+
+def demo_operator_calendar(operator, today):
+    """Materialize the operator's fictional schedule for the current and following month."""
+    from datetime import timedelta
+
+    first = today.replace(day=1)
+    next_month = (first + timedelta(days=32)).replace(day=1)
+    end = (next_month + timedelta(days=32)).replace(day=1)
+    days = (first + timedelta(days=offset) for offset in range((end - first).days))
+    return {
+        day: {
+            "source": "fictional",
+            "operating": day.weekday() in operator["schedule"],
+            "slots": [
+                {"time": time, "available_seats": seats, "status": "available"}
+                for time, seats in operator["schedule"].get(day.weekday(), ())
+            ],
+        }
+        for day in days
+    }

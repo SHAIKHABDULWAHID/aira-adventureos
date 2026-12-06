@@ -2,7 +2,7 @@
 from datetime import time
 
 from date_preferences import time_matches
-from operator_data import OPERATOR_DATA, get_activity_calendar
+from operator_data import OPERATOR_DATA, demo_operator_calendar, get_activity_calendar
 
 
 # Find an activity using its ID
@@ -185,12 +185,17 @@ def busier_period(day, activity_id):
 
 
 def check_dated_availability(activity_id, start, end, group_size, preferred_time, now,
-                             *, avoid_crowds=False, excluded_weekdays=()):
-    """Validate dated inventory and rank by source, suitable slots, capacity, then date."""
+                             *, avoid_crowds=False, excluded_weekdays=(), earliest=False, demo_operator=None):
+    """Filter dated inventory and rank the eligible sessions using customer preferences."""
     activity = get_activity(activity_id)
     if not activity:
         return set(), []
-    calendar = get_activity_calendar(activity, now.date())
+    if demo_operator is not None:
+        if demo_operator["activity_id"] != activity_id:
+            return set(), []
+        calendar = demo_operator_calendar(demo_operator, now.date())
+    else:
+        calendar = get_activity_calendar(activity, now.date())
     sources = set()
     candidates = []
     for day, record in calendar.items():
@@ -221,7 +226,8 @@ def check_dated_availability(activity_id, start, end, group_size, preferred_time
     candidates.sort(key=lambda item: (
         item["source"] != "operator_verified",
         bool(avoid_crowds and busier_period(item["date"], activity_id)),
-        bool(avoid_crowds and item["slots"][0]["time"].hour >= 12),
+        bool(avoid_crowds and not earliest and item["slots"][0]["time"].hour >= 12),
+        item["date"] if earliest else start,
         -len(item["slots"]),
         -max(slot["capacity"] for slot in item["slots"]),
         item["date"],

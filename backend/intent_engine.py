@@ -8,11 +8,12 @@ from functools import lru_cache
 from typing import Literal
 
 from dotenv import load_dotenv
-from date_preferences import ALIASES, WEEKDAYS, WEEKDAY_PATTERN, date_phrase, time_phrase
+from date_preferences import ALIASES, WEEKDAYS, WEEKDAY_PATTERN, date_phrase, local_now, time_phrase
 from demo_intent import ACTIVITIES, NUMBERS, parse_demo_enquiry
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+from operator_data import DEMO_OPERATORS
 
 load_dotenv()
 
@@ -49,6 +50,7 @@ class CustomerIntent(BaseModel):
         "price",
         "availability",
         "date_recommendation",
+        "operator_directory",
         "time_recommendation",
         "safety",
         "booking",
@@ -63,6 +65,10 @@ class CustomerIntent(BaseModel):
         "bungee",
         "paragliding"
     ] | None = None
+
+    directory_activities: list[Literal["rafting", "bungee", "paragliding"]] = Field(default_factory=list)
+
+    operator_id: str | None = None
 
     group_size: int | None = Field(
         default=None,
@@ -83,6 +89,10 @@ class CustomerIntent(BaseModel):
     preferred_time: str | None = None
 
     avoid_crowds: bool | None = None
+
+    earliest: bool = False
+
+    include_price: bool = False
 
     excluded_weekdays: list[Literal[0, 1, 2, 3, 4, 5, 6]] = Field(default_factory=list)
 
@@ -185,6 +195,21 @@ RULES:
     For a quiet date without named exclusions, set avoid_crowds only.
     When the customer says crowds no longer matter, set avoid_crowds to false.
 
+30. Distinguish constraints (the group must fit, days the customer cannot go)
+    from preferences (less crowded, a sooner date). When the customer explicitly
+    wants the first suitable day or departure, set earliest to true. Keep a
+    quieter-day preference too if the customer asks for both.
+31. For a compound scheduling and price question, preserve the scheduling intent
+    and set include_price to true. Never infer a price request from earlier turns.
+32. If the customer just asks "why that day?", reuse the relevant scheduling
+    request, including its date range and criteria. Do not turn the date that
+    the assistant suggested into a new customer constraint.
+
+33. Use operator_directory when the customer asks for operators, provider names,
+    addresses or a named demo operator’s details or slots. Include every
+    requested activity in directory_activities. Leave it empty for all
+    activities. Asking to speak to an operator remains human_support.
+
 Return only structured information matching
 the supplied response schema.
 """
@@ -198,15 +223,27 @@ DATE_REQUEST = re.compile(
     r"(?:दिन|तारीख) (?:बताइए|सुझाइए)|\b(?:din|tareekh|tarikh) (?:batao|batayein|suggest karo)\b"
 )
 TIME_REQUEST = re.compile(
-    r"\b(?:best|ideal|recommended|which|what|kaunsa|konsa|kis) (?:time|hour|samay)\b|"
+    r"\b(?:best|ideal|recommended|earliest|first available|which|what|kaunsa|konsa|kis) (?:time|hour|samay)\b|"
     r"\b(?:samay|time) (?:best|sahi)\b|(?:कौन[ -]?सा|किस|सबसे अच्छा|सही) (?:समय|वक्त)"
 )
 PRICE_REQUEST = re.compile(
-    r"\b(?:price|pricing|cost|rate|charges?|how much|kitne ka|kitna kharcha|daam)\b|कीमत|क़ीमत|दाम|किराया|खर्च"
+    r"\b(?:price|pricing|cost|rate|charges?|how much(?! (?:time|longer|earlier|later))|kitne ka|kitna kharcha|daam)\b|कीमत|क़ीमत|दाम|किराया|खर्च"
 )
 AVAILABILITY_REQUEST = re.compile(
     r"\b(?:available|availability|slots?|seats?|can we go|can i go|khali|khaali)\b|"
     r"उपलब्ध|खाली|स्लॉट|सीट|हो पाएगी|हो सकती"
+)
+EARLIEST_REQUEST = re.compile(
+    r"\b(?:earliest|soonest|first available|first suitable|as soon as possible|jaldi se jaldi)\b|"
+    r"सबसे जल्द|सबसे जल्दी|पहला उपलब्ध"
+)
+WHY_SCHEDULE = re.compile(
+    r"\b(?:why(?: that (?:one|day|date|time|slot))?|why did you (?:pick|recommend) (?:it|that.*))\b|"
+    r"(?:वही दिन|वही तारीख|यह दिन|यह समय) क्यों|(?:wahi din|ye date) kyun"
+)
+COMPLEX_QUESTION = re.compile(
+    r"\b(?:why|better|compare|versus|vs|rather|instead|but|unless|except|trade.off|"
+    r"depends|what if|or|also|prefer|would you pick)\b|क्यों|लेकिन|अगर|या|kyun|lekin|agar"
 )
 SENSITIVE = re.compile(
     r"\b(?:safety|safe|age|weight|years?[ -]old|kg|pregnan\w*|medical|asthma|injur\w*|"
@@ -276,6 +313,81 @@ def broad_date(phrase):
     return ALIASES.get(phrase) in ("this month", "next month", "this weekend", "next weekend")
 
 
+DIRECTORY_REQUEST = re.compile(
+    r"\b(?:operators?|providers?|companies|outfitters?|addresses?|addresses and slots|location|"
+    r"who (?:runs|offers|operates)|kahan|pata)\b|ऑपरेटर|संचालक|कंपन(?:ी|ियाँ)|पता|कहाँ"
+)
+OPERATOR_HANDOFF = re.compile(
+    r"\b(?:talk|speak|connect|transfer|call|reach)\b.*\b(?:operator|staff|human|person)\b|"
+    r"\b(?:i (?:want|need)|get me) (?:an? |the )?(?:operator|human)\b|"
+    r"ऑपरेटर से बात|operator se baat"
+)
+
+
+def stated_group_size(text):
+    match = re.search(rf"(?<!\w)(\d{{1,3}}|{'|'.join(NUMBERS)}|छह|छः)\s*"
+                      r"(?:people|persons|rafters|guests|of us|log(?:on)?|लोग(?:ों)?|जन)(?!\w)", text)
+    if not match:
+        return None
+    token = match[1]
+    return (int(token) if token.isdecimal() else NUMBERS.get(token, 6)) or None
+
+
+def operator_directory_details(message, history, model=None):
+    text = " ".join(message.casefold().strip(" .?!।").split())
+    if (SENSITIVE.search(text) or OPERATOR_HANDOFF.search(text)
+            or re.search(r"\b(?:book|reserve|refund)\b|बुक कर", text)):
+        return None
+    if model and (model["intent"] in PROTECTED_INTENTS - {"human_support"} or model.get("medical_question")):
+        return None
+    prior = next((turn.get("details") or {} for turn in reversed(history or [])
+                  if turn.get("role") == "user"), {})
+    following_directory = prior.get("intent") == "operator_directory"
+    directory_follow_up = following_directory and not (
+        PRICE_REQUEST.search(text) or DATE_REQUEST.search(text) or TIME_REQUEST.search(text)
+    )
+    activities = list(dict.fromkeys(value for name, value in ACTIVITIES.items()
+                                    if re.search(rf"(?<!\w){name}(?!\w)", text)))
+    operator = next((row for row in DEMO_OPERATORS
+                     if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text)
+                            for name in (row["name"].casefold(), row["id"], row["id"].replace("-", " ")))), None)
+    if not (operator or DIRECTORY_REQUEST.search(text) or
+            (model and model["intent"] == "operator_directory") or
+            (directory_follow_up and (activities or AVAILABILITY_REQUEST.search(text) or date_phrase(text)))):
+        return None
+
+    all_activities = re.search(r"\b(?:all|every|each) (?:of the )?(?:activities|activity|adventures|operators)\b|सभी गतिविधि", text)
+    if following_directory and not activities and not all_activities and not operator:
+        activities = prior.get("directory_activities", [])
+        if prior.get("operator_id"):
+            operator = next((row for row in DEMO_OPERATORS if row["id"] == prior["operator_id"]), None)
+    if not activities and not all_activities and not following_directory and model:
+        activities = model.get("directory_activities", []) or ([model["activity_id"]] if model.get("activity_id") else [])
+    if operator:
+        activities = [operator["activity_id"]]
+    elif len(activities) == 0 and following_directory and not all_activities and prior.get("activity_id"):
+        activities = [prior["activity_id"]]
+
+    model = model or {}
+    language = detect_language(message)
+    return {
+        **model,
+        "intent": "operator_directory",
+        "requires_human": False,
+        "activity_id": activities[0] if len(activities) == 1 else None,
+        "directory_activities": activities,
+        "operator_id": operator["id"] if operator else None,
+        "language": language if language != "english" else (model.get("language") or language),
+        "preferred_date": date_phrase(text) or (
+            (prior.get("preferred_date") if following_directory else model.get("preferred_date"))
+            if not all_activities else None
+        ),
+        "preferred_time": time_phrase(text) or model.get("preferred_time"),
+        "group_size": stated_group_size(text) or model.get("group_size")
+                      or (prior.get("group_size") if following_directory else None),
+    }
+
+
 def scheduling_details(message, history, model=None):
     text = " ".join(message.casefold().strip(" .?!।").split())
     avoid_crowds, excluded_days = crowd_request(text)
@@ -291,13 +403,8 @@ def scheduling_details(message, history, model=None):
                 prior = details
                 break
 
-    match = re.search(rf"(?<!\w)(\d{{1,3}}|{'|'.join(NUMBERS)}|छह|छः)\s*"
-                      r"(?:people|persons|rafters|guests|of us|log(?:on)?|लोग(?:ों)?|जन)(?!\w)", text)
-    count = None
-    if match:
-        token = match[1]
-        count = int(token) if token.isdecimal() else NUMBERS.get(token, 6)
-    if not match and prior.get("intent") in CALENDAR_INTENTS:
+    count = stated_group_size(text)
+    if count is None and prior.get("intent") in CALENDAR_INTENTS:
         correction = re.fullmatch(
             rf"(?:(?:actually,?|make that|we are|there are|hum|अब)\s+)?"
             rf"(\d{{1,3}}|{'|'.join(NUMBERS)})(?:\s+(?:now|hain|हैं))?", text,
@@ -306,16 +413,21 @@ def scheduling_details(message, history, model=None):
             token = correction[1]
             count = int(token) if token.isdecimal() else NUMBERS[token]
 
-    if DATE_REQUEST.search(text):
+    asks_price = bool(PRICE_REQUEST.search(text))
+    earliest = bool(EARLIEST_REQUEST.search(text))
+    explain_selection = prior.get("intent") in CALENDAR_INTENTS and bool(WHY_SCHEDULE.fullmatch(text))
+    if explain_selection:
+        intent = prior["intent"]
+    elif DATE_REQUEST.search(text):
         intent = "date_recommendation"
     elif TIME_REQUEST.search(text) or (avoid_crowds and re.search(r"\b(?:quietest|least busy) (?:time|slot)\b", text)):
         intent = "time_recommendation"
-    elif PRICE_REQUEST.search(text):
-        intent = "price"
-    elif explicit_crowd_preference or (model and model.get("avoid_crowds")):
+    elif earliest or explicit_crowd_preference or (model and model.get("avoid_crowds")):
         intent = "date_recommendation"
-    elif AVAILABILITY_REQUEST.search(text):
+    elif AVAILABILITY_REQUEST.search(text) and (not asks_price or preferred_date):
         intent = "availability"
+    elif asks_price:
+        intent = "price"
     elif prior.get("intent") in CALENDAR_INTENTS and (
         count or preferred_date or preferred_time or
         (explicit_activity and re.fullmatch(rf"(?:what about |and |aur )?(?:{'|'.join(ACTIVITIES)})", text))
@@ -337,8 +449,8 @@ def scheduling_details(message, history, model=None):
     activity = explicit_activity or model.get("activity_id") or prior.get("activity_id")
     same_activity = prior.get("activity_id") in (None, activity)
     follow_up = same_activity and prior.get("intent") in CALENDAR_INTENTS and not explicit_activity
-    carry_scope = follow_up and (count or preferred_time or intent == "time_recommendation"
-                                 or AVAILABILITY_REQUEST.search(text))
+    carry_scope = follow_up and (count or preferred_time or explain_selection or earliest
+                                 or intent == "time_recommendation" or AVAILABILITY_REQUEST.search(text))
     if explicit_crowd_preference:
         if same_activity and (avoid_crowds or excluded_days):
             excluded_days = sorted(set(excluded_days) | set(prior.get("excluded_weekdays", ())))
@@ -372,11 +484,16 @@ def scheduling_details(message, history, model=None):
             language = model["language"]
         elif follow_up and (text == preferred_date or text == preferred_time or text.isdecimal()):
             language = prior.get("language") or language
+    include_price = intent in CALENDAR_INTENTS and not explain_selection and (
+        asks_price or model.get("include_price", False)
+    )
     return {
         **model,
         "intent": intent, "activity_id": activity, "language": language,
         "preferred_date": preferred_date, "preferred_time": preferred_time,
         "avoid_crowds": avoid_crowds, "excluded_weekdays": excluded_days,
+        "earliest": earliest or model.get("earliest", False) or bool(carry_scope and prior.get("earliest")),
+        "include_price": include_price,
         "group_size": count or (model.get("group_size") if same_activity else None)
         or (prior.get("group_size") if same_activity else None),
     }
@@ -397,30 +514,40 @@ def extract_intent(message, history=None):
     ]
 
     conversation = {
+        "local_date": local_now().date().isoformat(),
+        "timezone": "Asia/Kolkata",
         "recent_conversation": recent_turns,
         "latest_customer_message": message
     }
 
-    try:
+    config = types.GenerateContentConfig(
+        system_instruction=INTENT_PROMPT,
+        temperature=0,
+        response_mime_type="application/json",
+        response_schema=CustomerIntent,
+    )
+    if MODEL == "gemini-3.5-flash-lite":
+        complex_question = bool(COMPLEX_QUESTION.search(message.casefold()) or len(message.split()) > 20
+                                or (recent_turns and len(message.split()) <= 7))
+        config.thinking_config = types.ThinkingConfig(thinking_level="MEDIUM" if complex_question else "LOW")
 
+    try:
         response = get_client().models.generate_content(
             model=MODEL,
             contents=json.dumps(
                 conversation,
                 ensure_ascii=False
             ),
-            config=types.GenerateContentConfig(
-                system_instruction=INTENT_PROMPT,
-                temperature=0,
-                response_mime_type="application/json",
-                response_schema=CustomerIntent
-            )
+            config=config,
         )
 
         if not response.text:
             raise ValueError("Empty intent response")
 
         data = CustomerIntent.model_validate_json(response.text).model_dump()
+        directory = operator_directory_details(message, history, data)
+        if directory:
+            return CustomerIntent(**directory).model_dump()
         explicitly_about_crowds = crowd_request(message.casefold())[0] is not None
         if (data["intent"] not in PROTECTED_INTENTS and not data["medical_question"]
                 and not SENSITIVE.search(message.casefold())
@@ -435,6 +562,10 @@ def extract_intent(message, history=None):
     except Exception:
 
         logging.exception("Intent extraction failed")
+
+        directory = operator_directory_details(message, history)
+        if directory:
+            return CustomerIntent(**directory).model_dump()
 
         demo = parse_demo_enquiry(message, history)
         if demo:
