@@ -53,10 +53,13 @@ function VoiceCall({ session, onTurn, onOpenChat, onExpired }) {
     },
     onDisconnect: details => {
       if (!attemptRef.current) return;
+      const wasConnected = attemptRef.current.connected;
       cancelAttempt(attemptRef);
       setPhase("idle");
       if (details.reason !== "user") {
-        setError(previous => previous || "The call ended. Retry or continue in chat.");
+        setError(previous => previous || (wasConnected
+          ? "The voice connection dropped. Retry or continue in chat."
+          : "AIRA couldn’t join the voice service. Retry or continue in chat."));
       }
     },
   });
@@ -115,7 +118,7 @@ function VoiceCall({ session, onTurn, onOpenChat, onExpired }) {
     }, START_TIMEOUT_MS);
 
     try {
-      const response = await sessionFetch(session, "/voice/token", { signal: attempt.controller.signal });
+      const response = await sessionFetch(session, "/voice/token?transport=websocket", { signal: attempt.controller.signal });
       if (attemptRef.current !== attempt) return;
       if (response.status === 401) {
         onExpired(session);
@@ -131,11 +134,11 @@ function VoiceCall({ session, onTurn, onOpenChat, onExpired }) {
       }
       if (!response.ok) throw new Error("Token request failed");
 
-      const { token } = await response.json();
+      const { signed_url: signedUrl } = await response.json();
       if (attemptRef.current !== attempt) return;
-      if (typeof token !== "string" || !token) throw new Error("Missing voice token");
+      if (typeof signedUrl !== "string" || !signedUrl) throw new Error("Missing signed voice URL");
       setPhase("joining");
-      await startSession({ conversationToken: token, connectionType: "webrtc" });
+      await startSession({ signedUrl, connectionType: "websocket" });
     } catch {
       fail("AIRA couldn’t start the call. Retry or continue in chat.");
     }

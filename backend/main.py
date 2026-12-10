@@ -5,6 +5,7 @@ import secrets
 
 import httpx
 
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -270,7 +271,12 @@ def operator_resolve_enquiry(
 
 
 @app.get("/voice/token")
-def voice_token(request: Request, client_response: Response, owner: UUID = Depends(require_session)):
+def voice_token(
+    request: Request,
+    client_response: Response,
+    transport: Literal["webrtc", "websocket"] = "webrtc",
+    owner: UUID = Depends(require_session),
+):
     limit_requests("voice", str(owner), 6)
     limit_requests("voice-ip", client_address(request), 30)
     api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
@@ -281,17 +287,23 @@ def voice_token(request: Request, client_response: Response, owner: UUID = Depen
         logging.error("ELEVENLABS_API_KEY must contain the ElevenLabs secret, not its key ID")
         raise HTTPException(503, "AIRA voice credentials need to be updated.")
 
+    endpoint = "get-signed-url" if transport == "websocket" else "token"
+    field = "signed_url" if transport == "websocket" else "token"
     try:
         upstream = httpx.get(
-            "https://api.elevenlabs.io/v1/convai/conversation/token",
+            f"https://api.elevenlabs.io/v1/convai/conversation/{endpoint}",
             params={"agent_id": agent_id},
             headers={"xi-api-key": api_key},
             timeout=15,
         )
         upstream.raise_for_status()
-        token = upstream.json()["token"]
-        if not isinstance(token, str) or not token:
-            raise ValueError("Missing conversation token")
+        credential = upstream.json()[field]
+        if not isinstance(credential, str) or not credential:
+            raise ValueError("Missing voice credential")
+        if transport == "websocket":
+            url = urlsplit(credential)
+            if url.scheme != "wss" or url.netloc != "api.elevenlabs.io" or not url.query:
+                raise ValueError("Invalid signed connection URL")
     except httpx.HTTPStatusError as error:
         status = error.response.status_code
         missing_scope = status in (401, 403) and "convai_write" in error.response.text
@@ -302,4 +314,4 @@ def voice_token(request: Request, client_response: Response, owner: UUID = Depen
         raise HTTPException(502, "Unable to connect to AIRA voice.") from None
 
     client_response.headers["Cache-Control"] = "no-store"
-    return {"token": token}
+    return {field: credential}

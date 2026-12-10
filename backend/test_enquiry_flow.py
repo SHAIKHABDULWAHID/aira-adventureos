@@ -103,6 +103,21 @@ class EnquiryFlowTest(unittest.TestCase):
                 self.assertEqual(self.client.get("/voice/token", headers=visitor).status_code, 429)
                 self.assertEqual(upstream.call_count, 6)
 
+    def test_signed_voice_url_uses_session_and_stays_out_of_cache(self):
+        url = "wss://api.elevenlabs.io/v1/convai/conversation?conversation_signature=fixture"
+        path = "/voice/token?transport=websocket"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        _, visitor = self.new_session()
+        with patch("main.httpx.get") as upstream:
+            upstream.return_value.json.return_value = {"signed_url": url}
+            response = self.client.get(path, headers=visitor)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"signed_url": url})
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertTrue(upstream.call_args.args[0].endswith("/get-signed-url"))
+            upstream.return_value.json.return_value = {"signed_url": "https://example.invalid"}
+            self.assertEqual(self.client.get(path, headers=visitor).status_code, 502)
+
     def test_public_demo_sessions(self):
         with patch.dict(os.environ, {"AIRA_DEMO_ACCESS_KEY": "existing-key"}):
             existing_id, existing = self.new_session({"X-Demo-Key": "existing-key"})
